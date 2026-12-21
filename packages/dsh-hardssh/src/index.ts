@@ -449,6 +449,13 @@ export function localGuidance(): string {
  * Exported for the guidance test.
  */
 export function remoteGuidance(record: SshWorkspaceRecord): string {
+  if (record.providerId === 'wsl') {
+    const distro = record.distro ?? record.alias
+    return `本机已安装 dsh-hardssh 插件（SSH + 原生 WSL 工作区）。当前会话绑定到 WSL 工作区「${record.title}」（发行版 ${distro}，目录 ${record.remoteRoot}）：
+- read / write / edit、apply_patch、删除、移动与 bash 自动路由到 WSL，经 wsl.exe --exec 在 Linux 中执行，不经过 sshd。路径使用 WSL 内 POSIX 绝对路径（如 ${record.remoteRoot}/src/main.ts），相对路径以工作区根目录为基准。
+- glob / grep / remote_search 在 WSL 内检索：有 rg 时执行同一命令，否则使用 GNU find/grep 模板或后备遍历；不能用 Windows 路径分隔符。
+- pwsh / powershell / cmd 等 Windows 原生客户端程序仍在本机执行；WSL 不是沙箱，发行版内命令可访问 /mnt/c。`
+  }
   return `本机已安装 dsh-hardssh 插件（SSH 工作区）。当前会话绑定到远程工作区「${record.title}」（${record.alias} @ ${record.remoteRoot}）：
 - read / write / edit 自动路由到远程（SFTP）；路径用远程绝对路径（如 ${record.remoteRoot}/src/main.ts），相对路径以远程根目录为基准。
 - glob / grep 在 SSH 工作区里**直接查远端**：宿主机有 ripgrep 时在服务器上执行同一条 rg 命令；没有时代答（POSIX find/grep 模板或 SFTP 遍历），返回格式与原生一致（glob 只列文件，grep 返回「路径:行号:内容」）。搜索路径按工作区根用 POSIX 形式给出，超出工作区根的路径会被拒绝。需要正则内容检索、更多条数/字节控制时用 remote_search（可选 syntax="regex"，宿主机既无 rg 也无 GNU grep 时会明确报错），列目录用 remote_ls，连接与回退状态用 remote_status。
@@ -646,7 +653,12 @@ export function apply(ctx: Context, config?: Config): void {
     const args = execution.arguments as Readonly<Record<string, unknown>> | undefined
     const targets = commandGuardTargets(execution.name, args, execution.agent?.session?.header?.cwd, {
       allAliases: () => engine.list().map(host => host.alias),
-      aliasForCwd: (cwd) => (cwd === undefined || cwd === '' ? undefined : workspaces.findByAnchorSync(cwd)?.alias),
+      aliasForCwd: (cwd) => {
+        if (cwd === undefined || cwd === '') return undefined
+        const owner = workspaces.findByAnchorSync(cwd)
+        // WSL command execution is native WSL, never governed by a same-named SSH host policy.
+        return owner === undefined || owner.providerId === 'wsl' ? undefined : owner.alias
+      },
     })
     if (targets === undefined) return undefined
     for (const { alias, command } of targets) {

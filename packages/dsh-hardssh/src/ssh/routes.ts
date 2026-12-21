@@ -431,7 +431,7 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
           if (deps.ledger !== undefined) {
             let referenced: import('../protocol.ts').SshWorkspaceRecord[]
             try {
-              referenced = (await deps.ledger.list()).filter(record => record.alias === alias)
+    referenced = (await deps.ledger.list()).filter(record => (record.providerId ?? 'ssh') === 'ssh' && record.alias === alias)
             } catch (error) {
               // The generic workspace store can reject when the runtime failed
               // to initialize (corrupt ledger). Deleting the host then could

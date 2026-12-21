@@ -2,6 +2,18 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
+## v0.3.0 — 2026-12-21
+
+### 原生 WSL 工作区（Windows，无需 sshd/OpenSSH）
+
+- 新增 `wsl` provider：每个工作区绑定一个 WSL 发行版（可选 Linux 用户）与 POSIX 根目录；经 `wsl.exe --exec` 原生传输文件、进程与搜索能力，不依赖 WSL 内 sshd。
+- 新增 `src/wsl/`：发行版发现、最小宿主环境（清空 `WSLENV`、`WSL_UTF8=1`）、WSL stderr 诊断清理、长命令经 stdin 暂存、Linux 进程组 TERM/KILL、WSL 内 coreutils `timeout` 预算、DSH 自带 ConPTY/node-pty 交互终端。
+- `remote-fs`/`remote-subprocess`/`remote-search`/搜索桥改为依赖窄接口 `PosixRemoteEngine`，WSL 与 SSH 共用 DSH FileSystem/SubprocessRuntime 语义；修复能力探测两处缺陷（注释吞掉整条探测、GNU flag 未使用命令替换）以及 GNU `grep -Z` 输出重组。
+- 工作区投影、台账与路由支持 SSH+WSL；新增仅回环的 `GET /api/dsh-hardssh/wsl/distros`、`POST /api/dsh-hardssh/wsl/ws`、`GET /api/dsh-hardssh/wsl/dir`；客户端 Add workspace 新增「WSL 工作区…」，管理面板显示 WSL 分组。
+- SSH 连接门控、右侧 SSH 操作台、旧 SSH 迁移去重、命令守卫与主机删除引用守卫按 provider 过滤，避免同名 SSH 主机/发行版串台。
+- 首期要求 Windows + WSL2 + GNU/coreutils 用户态（`/bin/sh`、`stat`、`find -printf`、`grep -Z`、`realpath -z/-m`、`timeout`、`mktemp` 等）；WSL 不是沙箱，命令可访问 `/mnt/c`。`setsid`/忽略 `TERM` 的极端进程清理矩阵尚未作为正式自动化测试固化。
+- 测试：新增 `tests/wsl/wsl-core.test.ts`；默认套件 84 个文件、777 passed / 4 skipped；真实 Ubuntu-22.04 WSL 上验证了 FS 读写/补丁/CRLF/移动/删除/越界拒绝、搜索及搜索桥、环境隔离、进程 I/O 与进程组终止、超时回收、交互终端。
+
 ## v0.2.10 — 2026-12-21
 
 ### 适配 DSH 0.3.0-rc.4
