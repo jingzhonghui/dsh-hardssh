@@ -149,16 +149,15 @@ export function apply(ctx: ClientContext): void {
     // center column, and selecting the Conversation row switches back.
     registerWorkspacePanel(ctx, { manager, sshApi })
 
-    // Replace the native-only directory-flow occupant (both holes) with the
-    // SSH/local chooser. `pickDirectory` restores the original native local
-    // picking for the "Local workspace" branch; the SSH branch drives our own
-    // creation dialog and hands the anchor dir to the owner.
+    // Replace the native directory-flow occupant in all three holes with our
+    // two-column Add-workspace dialog. `pickDirectory` restores the original
+    // native local picking for the local pane; the SSH and WSL panes drive our
+    // own creation APIs and hand the managed local anchor to the owner.
     //
-    // Mirror the native picker's registration shape exactly: nested
-    // `inject(hero) -> inject(sidebar) -> generator`, so the declarations are
-    // re-checked each activation and our occupant lands once ui-workspace is
-    // live. A negative priority beats the native occupant (priority 0) under
-    // the single-slot "lowest wins" rule.
+    // Each hole is awaited independently (the same shape the native adaptive
+    // picker uses), so a later declaration or a collapse/redeclare of one
+    // surface never keeps the others unoccupied. A negative priority beats the
+    // native occupant (priority 0) under the single-slot "lowest wins" rule.
     const flowInject = (): Record<string, unknown> => ({
       pickDirectory: async () => {
         const picker = resolveDirectoryPicker(ctx)
@@ -180,24 +179,23 @@ export function apply(ctx: ClientContext): void {
       listRemoteDir: (alias: string, path?: string) => api.listRemoteDir(alias, path),
       ensureConnected: (alias: string) => connectHost(sshApi, alias),
     })
-    ctx.slots.inject('conversation.hero.workspace.directoryFlow', () => ctx.slots.inject('sidebar.workspaces.directoryFlow', function* () {
-      yield (ctx.slots.register as unknown as (options: {
-        name: 'conversation.hero.workspace.directoryFlow'
+    type FlowSlotName =
+      | 'conversation.hero.workspace.directoryFlow'
+      | 'sidebar.workspaces.directoryFlow'
+      | 'workspace.picker.directoryFlow'
+    const registerFlow = (name: FlowSlotName): void => {
+      ctx.slots.inject(name, () => (ctx.slots.register as unknown as (options: {
+        name: FlowSlotName
         priority?: number
         inject: () => Record<string, unknown>
       }, component: unknown) => () => void)(
-        { name: 'conversation.hero.workspace.directoryFlow', priority: -1, inject: flowInject },
+        { name, priority: -1, inject: flowInject },
         DirectoryFlow,
-      )
-      yield (ctx.slots.register as unknown as (options: {
-        name: 'sidebar.workspaces.directoryFlow'
-        priority?: number
-        inject: () => Record<string, unknown>
-      }, component: unknown) => () => void)(
-        { name: 'sidebar.workspaces.directoryFlow', priority: -1, inject: flowInject },
-        DirectoryFlow,
-      )
-    }))
+      ))
+    }
+    registerFlow('conversation.hero.workspace.directoryFlow')
+    registerFlow('sidebar.workspaces.directoryFlow')
+    registerFlow('workspace.picker.directoryFlow')
 
     manager.start()
 

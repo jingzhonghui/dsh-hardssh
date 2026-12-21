@@ -1,6 +1,6 @@
 # dsh-hardssh
 
-[![version](https://img.shields.io/badge/version-0.2.10-4D6BFE)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.1-4D6BFE)](CHANGELOG.md)
 [![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.4-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
@@ -16,7 +16,7 @@ the agent work exactly as if it were local — plus a complete SSH operations pa
 
 ### Native WSL workspaces (v0.3.0, Windows)
 
-The Windows host now registers a built-in `wsl` provider. Pick **WSL workspace…** in **Add workspace**, choose an installed WSL distribution (optionally a Linux user) and a Linux working directory.
+The Windows host now registers a built-in `wsl` provider. Click the `+` to the right of the sidebar's **Workspaces** heading to open the two-column **Add workspace** dialog: pick the workspace kind on the left and fill in its details on the right. Choose **WSL workspace** on the left, then an installed distribution (optionally a Linux user) and a Linux working directory on the right.
 In that session `read` / `write` / `edit` / `apply_patch` / `bash` / `glob` / `grep` and the terminal run transparently inside WSL through `ctx.fs` / `ctx.subprocess`, using **`wsl.exe --exec` directly against the Linux userland — no `sshd`/OpenSSH is required inside WSL**, and UNC is not used as the file transport.
 
 - First verified baseline: Windows + WSL2 + Ubuntu 22.04 with GNU/coreutils (`/bin/sh`, `stat`, `find -printf`, `grep -Z`, `realpath -z/-m`, `timeout`, `mktemp`). Without `rg`, search uses the GNU `find`/`grep` templates.
@@ -271,9 +271,12 @@ npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
    (no import); you can also create one in the left-sidebar "SSH workspaces" panel:
    alias/host/port/user. The **password may be left empty** (a usable key or agent
    connects directly; otherwise it is asked on first use).
-2. **Add an SSH workspace** — sidebar "Add workspace" → SSH workspace → pick a server
-   → browse the remote directory (the first browse connects automatically: confirm the
-   host fingerprint if untrusted; no password is asked when a key works) → name it.
+2. **Add an SSH workspace** — click the `+` to the right of the sidebar's **Workspaces**
+   heading (tooltip "Add workspace"), then choose **SSH workspace** in the left column
+   of the two-column dialog. On the right pick a server, browse or type the remote
+   directory (the first browse connects automatically: confirm the host fingerprint if
+   untrusted; no password is asked when a key works), name it and create it. You can
+   switch between Local / SSH / WSL on the left at any time; entered fields are kept.
 3. **Work** — in that workspace session, reading/writing files and running commands
    executes on the remote host; the left panel shows the remote directory and the
    connection badge.

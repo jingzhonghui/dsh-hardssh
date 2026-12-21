@@ -1,25 +1,36 @@
 /**
  * The directory-flow occupant replacing the native-only "Add workspace…"
- * interaction. When the operator clicks the native "Add workspace…" entry,
- * this component opens a small chooser with two options:
+ * interaction. The DSH owner opens this flow on the "Add workspace" trigger and
+ * owns only the final adoption of the picked local anchor path.
  *
- *  - "Local workspace": delegates to the host native directory chooser
- *    (`host.pickDirectory`) and hands the picked path back through the owner
- *    conversation — exactly the original behavior.
- *  - "SSH workspace": opens the SSH workspace creation dialog (pick a host,
- *    browse a remote directory, name it). On success it calls
- *    `onPicked(anchorPath)` so the host adopts the LOCAL ANCHOR directory as
- *    a normal workspace (the seams route that workspace remote by its anchor
- *    path). On cancel it calls `onCancel`.
+ * The occupant renders a centered, theme-following dialog with two columns:
  *
- * Occupancy: both directory-flow holes are `kind: 'single'`, so registering
- * here replaces the native-only occupant. That is intended — we restore the
- * native path ourselves via `pickDirectory`.
+ *  - the left column selects the workspace kind (Local / SSH / WSL);
+ *  - the right column shows the required information for that kind.
+ *
+ * Switching kinds never closes the dialog or discards the fields already
+ * entered for another kind. Each kind finishes through the same owner outcome:
+ * `onPicked(anchorPath)` on success, `onCancel()` on dismissal, or the owner's
+ * `onError` for failures.
+ *
+ * Occupancy: the directory-flow holes are `kind: 'single'`, so registering
+ * here replaces the native-only occupant. The native local path is restored
+ * through `host.pickDirectory`. All three DSH directory-flow holes are
+ * occupied (see client/index.ts).
  *
  * @module dsh-hardssh/client/directory-flow
  */
 
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { createPortal } from 'react-dom'
 // Type-only: pulls the SlotMap augmentation (the directory-flow holes) from
 // the ui-workspace package, plus the DirectoryFlowOwnerProps contract.
@@ -28,7 +39,7 @@ import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspa
 import type { SshWorkspaceRecord } from '../protocol.ts'
 import { tt } from './text.ts'
 import css from './workspace.module.css'
-import { CloudIcon, ComputerIcon } from './icons.tsx'
+import { CloudIcon, ComputerIcon, FolderIcon, TerminalIcon } from './icons.tsx'
 import { checkLocalWorkspacePath } from './local-workspace-path.ts'
 
 /** The injected face: host native picker + our workspace manager API. */
@@ -59,142 +70,172 @@ export interface DirectoryFlowInjected {
   listWslDir?: (distro: string, path?: string, user?: string) => Promise<{ path: string; entries: Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }> }>
 }
 
-/** The two entry choices after "Add workspace…". */
-type Choice = 'menu' | 'ssh' | 'browsing' | 'picking-local' | 'wsl'
+/** The three workspace kinds offered in the left column. */
+type WorkspaceKind = 'local' | 'ssh' | 'wsl'
+const KIND_ORDER: readonly WorkspaceKind[] = ['local', 'ssh', 'wsl']
 
-/** A resolved anchor rect for the dropdown. */
-interface AnchorRect {
-  top: number
-  left: number
-  bottom: number
-  width: number
+/** Which asynchronous listing currently owns the dialog's busy state. */
+type LoadTask = 'ssh-dir' | 'wsl-distros' | 'wsl-dir' | null
+
+interface DirectoryEntry {
+  name: string
+  type: 'dir' | 'file' | 'other'
+  size: number
+  mtimeMs: number
 }
 
-/** Labels the host "Add workspace…" entry can carry (zh / en). Covers the
- *  kernel's own `workspace.add` / `menu.addWorkspace` copy plus the
- *  "local workspace" wording used by newer/other surfaces, since the anchor is
- *  only a positioning hint (a miss falls back to the viewport corner). */
-const ADD_WORKSPACE_LABELS = [
-  '添加工作区',
-  '添加本地工作区',
-  '新建工作区',
-  'Add workspace',
-  'Add local workspace',
-  'New workspace',
-]
+interface DirectoryListProps {
+  entries: DirectoryEntry[]
+  loading: boolean
+  loadingLabel: string
+  emptyLabel: string
+  ariaLabel: string
+  disabled: boolean
+  onOpen: (name: string) => void
+}
 
-/**
- * Find the host "Add workspace…" trigger element. It is a button/menu item
- * rendered by ui-workspace; match by visible text (case-insensitive, label
- * may include "…"/suffix). Prefer the LEFT sidebar container
- * (`[data-pane="sidebar"]` or a class mentioning the workspace browser) —
- * the workspace list lives there — and fall back to a whole-document scan so
- * the empty-state hero trigger works too. To avoid anchoring under a
- * RIGHT-side surface (another plugin's panel), the document scan prefers a
- * match whose horizontal center is in the LEFT half of the viewport.
- */
-function findAddWorkspaceTrigger(): AnchorRect | undefined {
-  const matchText = (el: HTMLElement): boolean => {
-    const text = el.textContent?.trim() ?? ''
-    return ADD_WORKSPACE_LABELS.some((label) => text.includes(label))
-  }
-  const rectOf = (el: HTMLElement): AnchorRect | undefined => {
-    const rect = el.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      return { top: rect.top, left: rect.left, bottom: rect.bottom, width: rect.width }
-    }
-    return undefined
-  }
+/** The folder browser shared by the SSH and WSL panes. */
+function DirectoryList({
+  entries,
+  loading,
+  loadingLabel,
+  emptyLabel,
+  ariaLabel,
+  disabled,
+  onOpen,
+}: DirectoryListProps): ReactElement {
+  const directories = entries.filter((entry) => entry.type === 'dir')
+  return (
+    <div className={css.dirList} role="group" aria-label={ariaLabel} aria-busy={loading}>
+      {loading && (
+        <div className={css.dirStatus} role="status">
+          <span className={css.flowSpinner} aria-hidden="true" />
+          <span>{loadingLabel}</span>
+        </div>
+      )}
+      {!loading && directories.length === 0 && <div className={css.dirEmpty}>{emptyLabel}</div>}
+      {!loading && directories.map((entry) => (
+        <button
+          key={entry.name}
+          type="button"
+          className={css.dirRow}
+          disabled={disabled}
+          title={entry.name}
+          onClick={() => onOpen(entry.name)}
+        >
+          <FolderIcon size={15} className={css.dirIcon} />
+          <span className={css.dirName}>{entry.name}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
 
-  // 1) Left sidebar container preferred.
-  for (const root of document.querySelectorAll<HTMLElement>('[data-pane="sidebar"], [class*="workspaceBrowser"], [class*="sidebar"]')) {
-    for (const el of root.querySelectorAll<HTMLElement>('button, [role="menuitem"], [role="option"], li')) {
-      if (matchText(el)) {
-        const rect = rectOf(el)
-        if (rect !== undefined) return rect
-      }
-    }
-  }
+/** Join a POSIX directory name below the current browser path. */
+function childPath(root: string, name: string): string {
+  return `${root.replace(/\/+$/, '')}/${name}`
+}
 
-  // 2) Whole-document fallback; prefer a LEFT-half match.
-  let fallback: AnchorRect | undefined
-  for (const el of document.querySelectorAll<HTMLElement>('button, [role="menuitem"], [role="option"], li')) {
-    if (!matchText(el)) continue
-    const rect = rectOf(el)
-    if (rect === undefined) continue
-    const centerX = rect.left + rect.width / 2
-    if (centerX < window.innerWidth / 2) return rect
-    if (fallback === undefined) fallback = rect
-  }
-  return fallback
+/** Parent of a POSIX path; `/` stays `/`. */
+function parentPath(path: string): string {
+  return path.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
 }
 
 /**
- * The flow occupant. Each rising `open` edge shows the menu; the ref arms
- * once per open so re-renders (and an adoption keeping `open` true while
- * `busy`) never launch a second flow.
+ * The flow occupant. `open` is owned by the host: every rising edge starts a
+ * fresh interaction, and the occupant reports exactly one outcome per opening.
  */
 export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactElement | null {
   const { open, busy, onPicked, onCancel, onError } = props
   const outcome = useRef(props)
   outcome.current = props
-  const [choice, setChoice] = useState<Choice>('menu')
+  const baseId = useId()
+  const titleId = `${baseId}-title`
+  const panelId = `${baseId}-panel`
+  const modalRef = useRef<HTMLDivElement | null>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+
+  // Left-column selection and per-pane presentation state.
+  const [kind, setKind] = useState<WorkspaceKind>('local')
+  const [localPicking, setLocalPicking] = useState(false)
+  const [loadingTask, setLoadingTask] = useState<LoadTask>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  // SSH form state.
   const [host, setHost] = useState('')
   const [dirPath, setDirPath] = useState('')
   const [title, setTitle] = useState('')
   const [hosts, setHosts] = useState<Array<{ alias: string; host: string; port: number; user: string }>>([])
-  const [dirEntries, setDirEntries] = useState<Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }>>([])
-  const [loading, setLoading] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [anchor, setAnchor] = useState<AnchorRect | undefined>(undefined)
-  // "Add server…" mini-form inside the SSH branch.
+  const [dirEntries, setDirEntries] = useState<DirectoryEntry[]>([])
+  const [sshListed, setSshListed] = useState(false)
   const [addingHost, setAddingHost] = useState(false)
   const [newHost, setNewHost] = useState({ alias: '', host: '', port: '22', user: '', password: '' })
   const [savingHost, setSavingHost] = useState(false)
-  // Native WSL branch: distribution + Linux path picker, independent of SSH.
+
+  // Native WSL state: loaded lazily on the first visit to the WSL pane.
   const [wslDistros, setWslDistros] = useState<string[]>([])
   const [wslDistro, setWslDistro] = useState('')
   const [wslUser, setWslUser] = useState('')
   const [wslPath, setWslPath] = useState('')
   const [wslTitle, setWslTitle] = useState('')
-  const [wslEntries, setWslEntries] = useState<Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }>>([])
+  const [wslEntries, setWslEntries] = useState<DirectoryEntry[]>([])
+  const [wslListed, setWslListed] = useState(false)
+  const wslLoadedRef = useRef(false)
+
+  // Submission / creation state.
+  const [creating, setCreating] = useState(false)
+
   const openRef = useRef(open)
   openRef.current = open
   const localPickRequestSequence = useRef(0)
   const hostsRequestSequence = useRef(0)
   const directoryRequestSequence = useRef(0)
+  const wslDistrosSequence = useRef(0)
+  const wslBrowseSequence = useRef(0)
   const createWorkspaceRequestSequence = useRef(0)
   const createHostRequestSequence = useRef(0)
 
-  // Reset and re-locate on each open edge. Every async data source owns a
-  // request sequence; cleanup invalidates outstanding work from this opening.
-  useEffect(() => {
+  const loading = loadingTask !== null
+  /** While locked, no field, tab, footer action, Escape or backdrop may act. */
+  const flowLocked = busy || localPicking || loading || creating || savingHost
+  const lockedRef = useRef(flowLocked)
+  lockedRef.current = flowLocked
+
+  // Every rising `open` edge starts from a clean local pane. Cleanup invalidates
+  // outstanding work, so a late response can never leak into the next opening.
+  useLayoutEffect(() => {
     if (!open) return
-    setChoice('menu')
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setKind('local')
+    setLocalPicking(false)
+    setLoadingTask(null)
+    setError(null)
     setHost('')
     setDirPath('')
     setTitle('')
     setDirEntries([])
-    setLoading(false)
-    setCreating(false)
-    setSavingHost(false)
-    setError(null)
+    setSshListed(false)
     setAddingHost(false)
     setNewHost({ alias: '', host: '', port: '22', user: '', password: '' })
+    setSavingHost(false)
     setWslDistros([])
     setWslDistro('')
     setWslUser('')
     setWslPath('')
     setWslTitle('')
     setWslEntries([])
-    setAnchorRect()
-    // Lazy-load the host list for the SSH branch. A later refresh (for
-    // example after adding a host) supersedes this request.
+    setWslListed(false)
+    wslLoadedRef.current = false
+    setCreating(false)
+    // The first tab is always Local in a fresh opening. Focus it in the same
+    // commit as the reset instead of relying on a later effect: the old kind
+    // is still in the DOM at this point, and focusing it would leave keyboard
+    // navigation on a stale, unselected tab after reopening.
+    modalRef.current?.querySelector<HTMLElement>('[role="tab"]')?.focus()
+
+    // Lazy-load the host list for the SSH pane. A synchronous throw here must
+    // not break the dialog: the pane simply renders its empty-host state.
     const request = ++hostsRequestSequence.current
-    // A synchronous throw here (missing injected dep) must not break the menu
-    // render: the SSH branch then degrades to "no hosts", the local branch and
-    // Cancel stay usable.
     try {
       void props.listHosts().then(
         (list) => {
@@ -211,25 +252,162 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
       localPickRequestSequence.current += 1
       hostsRequestSequence.current += 1
       directoryRequestSequence.current += 1
+      wslDistrosSequence.current += 1
+      wslBrowseSequence.current += 1
       createWorkspaceRequestSequence.current += 1
       createHostRequestSequence.current += 1
+      // Return keyboard focus to the trigger that opened the flow.
+      previousFocusRef.current?.focus?.()
+      previousFocusRef.current = null
     }
+    // Only the open edge restarts the flow; props changes mid-flight are read
+    // through `outcome`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  /** Switch to the WSL branch and enumerate distributions. */
-  const openWsl = (): void => {
-    setChoice('wsl')
+  // Keyboard contract: Escape cancels an unlocked dialog, Tab stays inside it.
+  // While locked (especially during the host's interactive SSH prompts), keys
+  // are left untouched so those prompts keep working.
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (lockedRef.current) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        outcome.current.onCancel()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const root = modalRef.current
+      if (root === null) return
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => element.tabIndex >= 0 && element.getAttribute('aria-hidden') !== 'true')
+      if (focusables.length === 0) {
+        event.preventDefault()
+        return
+      }
+      const first = focusables[0]!
+      const last = focusables[focusables.length - 1]!
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !(active instanceof Node && root.contains(active))) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !(active instanceof Node && root.contains(active))) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => { document.removeEventListener('keydown', onKeyDown, true) }
+  }, [open])
+
+  /** Surface a failure where the operator can see it. */
+  const reportFailure = (reason: unknown): void => {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    const onErrorProp = outcome.current.onError
+    if (typeof onErrorProp === 'function') {
+      onErrorProp(message)
+      return
+    }
+    setError(message)
+  }
+
+  /**
+   * Local kind: drive the kernel's native chooser once from the right-pane
+   * action. The dialog stays open as a waiting surface until the picker answers.
+   */
+  const pickLocal = (): void => {
+    if (lockedRef.current) return
+    const request = ++localPickRequestSequence.current
+    setLocalPicking(true)
     setError(null)
-    if (props.listWslDistros === undefined || props.createWslWorkspace === undefined) {
+    Promise.resolve()
+      .then(() => props.pickDirectory())
+      .then(
+        (path) => {
+          if (request !== localPickRequestSequence.current || !openRef.current) return
+          if (path === null || path === undefined) {
+            setLocalPicking(false)
+            outcome.current.onCancel()
+            return
+          }
+          // The kernel's session creation runs mkdir(cwd, { recursive: true })
+          // and treats EPERM as fatal, so a drive/share ROOT would become a
+          // workspace whose "＋" can never open a session. Refuse it here with
+          // the reason spelled out instead of storing a broken workspace.
+          const checked = checkLocalWorkspacePath(path)
+          if (!checked.ok) {
+            setLocalPicking(false)
+            reportFailure(new Error(tt(
+              checked.problem === 'filesystem-root' ? 'flow.rootPath'
+                : checked.problem === 'not-absolute' ? 'flow.relativePath'
+                  : 'flow.emptyPath',
+            )))
+            return
+          }
+          // Success: stay locked while the owner adopts the path; the owner
+          // closes this flow once adoption settles.
+          outcome.current.onPicked(checked.path)
+        },
+        (reason: unknown) => {
+          if (request !== localPickRequestSequence.current || !openRef.current) return
+          setLocalPicking(false)
+          reportFailure(reason)
+        },
+      )
+  }
+
+  /** List one Linux directory through the native WSL engine. */
+  const browseWsl = async (distro: string, path: string): Promise<void> => {
+    const listWslDir = props.listWslDir
+    if (listWslDir === undefined) {
       setError(tt('wsl.unsupported'))
       return
     }
-    setLoading(true)
+    const request = ++wslBrowseSequence.current
+    setLoadingTask('wsl-dir')
+    setError(null)
+    setWslListed(false)
+    setWslEntries([])
+    try {
+      const listed = await listWslDir(
+        distro,
+        path === '' ? undefined : path,
+        wslUser.trim() === '' ? undefined : wslUser.trim(),
+      )
+      if (request !== wslBrowseSequence.current || !openRef.current) return
+      setWslPath(listed.path)
+      setWslEntries(listed.entries)
+      setWslListed(true)
+    } catch (reason: unknown) {
+      if (request === wslBrowseSequence.current && openRef.current) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }
+    } finally {
+      if (request === wslBrowseSequence.current && openRef.current) setLoadingTask(null)
+    }
+  }
+
+  /** First visit to the WSL pane: enumerate distributions, then browse home. */
+  const loadWslDistros = async (): Promise<void> => {
+    const listWslDistros = props.listWslDistros
+    if (listWslDistros === undefined || props.createWslWorkspace === undefined) {
+      setError(tt('wsl.unsupported'))
+      return
+    }
+    const request = ++wslDistrosSequence.current
+    setLoadingTask('wsl-distros')
+    setError(null)
     setWslDistros([])
     setWslEntries([])
-    void Promise.resolve().then(() => props.listWslDistros?.()).then((listing) => {
-      if (!openRef.current || listing === undefined) return
-      setLoading(false)
+    setWslListed(false)
+    try {
+      const listing = await listWslDistros()
+      if (request !== wslDistrosSequence.current || !openRef.current) return
       if (!listing.supported || !listing.available) {
         setError(listing.error ?? tt('wsl.unsupported'))
         return
@@ -238,168 +416,75 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
         setError(tt('wsl.noDistro'))
         return
       }
+      wslLoadedRef.current = true
       setWslDistros(listing.distros)
       const first = listing.distros[0]!
       setWslDistro(first)
-      void browseWsl(first, '')
-    }).catch((reason: unknown) => {
-      if (!openRef.current) return
-      setLoading(false)
-      setError(reason instanceof Error ? reason.message : String(reason))
-    })
-  }
-
-  /** List one Linux directory through the native WSL engine. */
-  const browseWsl = async (distro: string, path: string): Promise<void> => {
-    if (props.listWslDir === undefined) return
-    setLoading(true)
-    setError(null)
-    try {
-      const listed = await props.listWslDir(distro, path === '' ? undefined : path, wslUser.trim() === '' ? undefined : wslUser.trim())
-      if (!openRef.current) return
-      setWslPath(listed.path)
-      setWslEntries(listed.entries)
+      await browseWsl(first, '')
     } catch (reason: unknown) {
-      if (openRef.current) setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      if (openRef.current) setLoading(false)
-    }
-  }
-
-  /** Create the native WSL workspace and adopt its managed local anchor. */
-  const createWsl = async (): Promise<void> => {
-    if (props.createWslWorkspace === undefined) return
-    if (wslDistro === '') { setError(tt('wsl.needDistro')); return }
-    const root = wslPath.trim()
-    if (root === '' || !root.startsWith('/') || root.includes('\\')) { setError(tt('wsl.needPath')); return }
-    setCreating(true)
-    setError(null)
-    try {
-      const record = await props.createWslWorkspace({
-        ...(wslTitle.trim() === '' ? {} : { title: wslTitle.trim() }),
-        distro: wslDistro,
-        remoteRoot: root,
-        ...(wslUser.trim() === '' ? {} : { user: wslUser.trim() }),
-      })
-      if (openRef.current) outcome.current.onPicked(record.anchorPath)
-    } catch (reason: unknown) {
-      if (openRef.current) setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      if (openRef.current) setCreating(false)
-    }
-  }
-
-  /** Locate the trigger element that just opened the flow and anchor the menu
-   *  directly under it. Priority: the focused element (the button the operator
-   *  just clicked → document.activeElement), then a text-scan for the "Add
-   *  workspace…" entry. Falls back to top-left of the viewport. */
-  const setAnchorRect = (): void => {
-    // 1) The element that had focus when `open` flipped true is almost
-    //    always the trigger button (the owner sets open on click).
-    const active = document.activeElement as HTMLElement | null
-    if (active !== null && active !== document.body) {
-      const rect = active.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0) {
-        setAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom, width: rect.width })
-        return
+      if (request === wslDistrosSequence.current && openRef.current) {
+        setError(reason instanceof Error ? reason.message : String(reason))
       }
+    } finally {
+      if (request === wslDistrosSequence.current && openRef.current) setLoadingTask(null)
     }
-    // 2) Text-scan fallback.
-    const trigger = findAddWorkspaceTrigger()
-    if (trigger !== undefined) {
-      setAnchor(trigger)
-      return
-    }
-    // 3) Last resort: top-left of the viewport.
-    setAnchor({ top: 56, left: 16, bottom: 56, width: 200 })
   }
 
-  // Close when a click lands OUTSIDE the dropdown (no full-screen capture
-  // layer, so the trigger button and the rest of the UI stay clickable).
-  const menuRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (!open) return
-    const onMouseDown = (event: MouseEvent): void => {
-      if (menuRef.current !== null && menuRef.current.contains(event.target as Node)) return
-      if (!busy) outcome.current.onCancel()
-    }
-    document.addEventListener('mousedown', onMouseDown)
-    return () => document.removeEventListener('mousedown', onMouseDown)
-  }, [open, busy])
-
-  if (!open) return null
-
-  /** Surface a failure where the operator can see it. The kernel owner's
-   *  `onError` opens its folder-error modal; a standalone mount without that
-   *  callback keeps the message inside the dropdown instead of going silent. */
-  const reportFailure = (reason: unknown): void => {
-    const message = reason instanceof Error ? reason.message : String(reason)
-    const onError = outcome.current.onError
-    if (typeof onError === 'function') {
-      onError(message)
+  /** Switch the left-column kind. Fields already entered elsewhere are kept. */
+  const selectKind = (next: WorkspaceKind): void => {
+    if (next === kind || lockedRef.current) return
+    setKind(next)
+    setError(null)
+    if (next !== 'wsl') return
+    if (props.listWslDistros === undefined || props.createWslWorkspace === undefined) {
+      setError(tt('wsl.unsupported'))
       return
     }
-    setError(message)
+    if (!wslLoadedRef.current) void loadWslDistros()
+  }
+
+  /** Arrow / Home / End navigation for the vertical tab list. */
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number): void => {
+    if (lockedRef.current) return
+    let nextIndex: number | null = null
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowRight':
+        nextIndex = (index + 1) % KIND_ORDER.length
+        break
+      case 'ArrowUp':
+      case 'ArrowLeft':
+        nextIndex = (index + KIND_ORDER.length - 1) % KIND_ORDER.length
+        break
+      case 'Home':
+        nextIndex = 0
+        break
+      case 'End':
+        nextIndex = KIND_ORDER.length - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const next = KIND_ORDER[nextIndex]!
+    selectKind(next)
+    document.getElementById(`${baseId}-tab-${next}`)?.focus()
   }
 
   /**
-   * Choose "Local workspace": drive the kernel's native chooser once.
-   *
-   * `props.pickDirectory` is wrapped in `Promise.resolve().then(...)` on
-   * purpose: a synchronous throw (the 0.1.5 kernel renamed the picker service,
-   * so the old call threw `TypeError: …pickDirectory is not a function`) used
-   * to escape the click handler and leave the menu body empty. Converting it
-   * into a rejection routes it through the same visible error path.
+   * Browse an SSH directory. Connection prompts (host key / session password)
+   * run through the host gate first and are retried here transparently.
    */
-  const pickLocal = (): void => {
-    const request = ++localPickRequestSequence.current
-    setChoice('picking-local')
-    setError(null)
-    Promise.resolve()
-      .then(() => props.pickDirectory())
-      .then(
-        (path) => {
-          if (request !== localPickRequestSequence.current || !openRef.current) return
-          if (path === null || path === undefined) {
-            outcome.current.onCancel()
-            return
-          }
-          // The kernel's session creation runs mkdir(cwd, { recursive: true })
-          // and treats EPERM as fatal, so a drive/share ROOT would become a
-          // workspace whose "＋" can never open a session. Refuse it here with
-          // the reason spelled out, instead of storing a broken workspace.
-          const checked = checkLocalWorkspacePath(path)
-          if (!checked.ok) {
-            setChoice('menu')
-            reportFailure(new Error(tt(
-              checked.problem === 'filesystem-root' ? 'flow.rootPath'
-                : checked.problem === 'not-absolute' ? 'flow.relativePath'
-                  : 'flow.emptyPath',
-            )))
-            return
-          }
-          outcome.current.onPicked(checked.path)
-        },
-        (reason: unknown) => {
-          if (request !== localPickRequestSequence.current || !openRef.current) return
-          // Re-arm the menu so the operator can retry or choose the SSH branch.
-          setChoice('menu')
-          reportFailure(reason)
-        },
-      )
-  }
-
-  /** Browse a remote dir level for the SSH branch. When the connection needs
-   *  a credential (host key untrusted / session password), run the interactive
-   *  gate first, then retry — the operator never sees a raw "connect" error. */
   const browse = async (alias: string, path?: string): Promise<void> => {
-    const request = ++directoryRequestSequence.current
     if (alias === '') {
       setError(tt('create.needHost'))
       return
     }
-    setLoading(true)
+    const request = ++directoryRequestSequence.current
+    setLoadingTask('ssh-dir')
     setError(null)
+    setSshListed(false)
+    setDirEntries([])
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
@@ -407,7 +492,7 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
           if (request !== directoryRequestSequence.current || !openRef.current) return
           setDirPath(result.path)
           setDirEntries(result.entries)
-          setChoice('browsing')
+          setSshListed(true)
           return
         } catch (e: unknown) {
           if (request !== directoryRequestSequence.current || !openRef.current) return
@@ -419,44 +504,78 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
           }
           const connected = await props.ensureConnected(alias)
           if (request !== directoryRequestSequence.current || !openRef.current) return
-          if (!connected) return // user cancelled
+          if (!connected) return // user cancelled the host prompt
         }
       }
       if (request === directoryRequestSequence.current && openRef.current) setError(tt('create.needConnect'))
     } finally {
-      if (request === directoryRequestSequence.current && openRef.current) setLoading(false)
+      if (request === directoryRequestSequence.current && openRef.current) setLoadingTask(null)
     }
   }
 
-  /** Create the SSH workspace; on success hand the anchor to the owner. */
+  /** Create the SSH workspace; on success hand the local anchor to the owner. */
   const createSsh = async (): Promise<void> => {
-    if (host === '' || dirPath === '' || title.trim() === '') {
-      setError(host === '' ? tt('create.needHost') : dirPath === '' ? tt('create.needDir') : tt('create.needTitle'))
+    if (host === '' || dirPath.trim() === '' || title.trim() === '') {
+      setError(host === '' ? tt('create.needHost') : dirPath.trim() === '' ? tt('create.needDir') : tt('create.needTitle'))
       return
     }
     const request = ++createWorkspaceRequestSequence.current
     setCreating(true)
     setError(null)
     try {
-      const record = await props.createSshWorkspace({ title: title.trim(), alias: host, remoteRoot: dirPath })
+      const record = await props.createSshWorkspace({ title: title.trim(), alias: host, remoteRoot: dirPath.trim() })
       if (request !== createWorkspaceRequestSequence.current || !openRef.current) return
-      // The anchor is a REAL local dir (host workspace registration happens on
-      // the server); adopt it so the host workspace list refreshes.
       outcome.current.onPicked(record.anchorPath)
     } catch (e: unknown) {
       if (request === createWorkspaceRequestSequence.current && openRef.current) {
         setError(e instanceof Error ? e.message : String(e))
       }
     } finally {
-      // Always reset for the active opening: the owner may keep the flow open
-      // after onPicked (e.g. a host-side adoption error).
       if (request === createWorkspaceRequestSequence.current && openRef.current) setCreating(false)
     }
   }
 
-  /** Save a newly-added SSH host, refresh the list, select it, and close the
-   *  add-server form. The password is OPTIONAL at creation — adding never
-   *  connects; the credential is asked when browsing/connecting starts. */
+  /** Create the native WSL workspace and adopt its managed local anchor. */
+  const createWsl = async (): Promise<void> => {
+    if (props.createWslWorkspace === undefined) {
+      setError(tt('wsl.unsupported'))
+      return
+    }
+    if (wslDistro === '') {
+      setError(tt('wsl.needDistro'))
+      return
+    }
+    const root = wslPath.trim()
+    if (root === '' || !root.startsWith('/') || root.includes('\\')) {
+      setError(tt('wsl.needPath'))
+      return
+    }
+    const request = ++createWorkspaceRequestSequence.current
+    setCreating(true)
+    setError(null)
+    try {
+      const record = await props.createWslWorkspace({
+        ...(wslTitle.trim() === '' ? {} : { title: wslTitle.trim() }),
+        distro: wslDistro,
+        remoteRoot: root,
+        ...(wslUser.trim() === '' ? {} : { user: wslUser.trim() }),
+      })
+      if (request !== createWorkspaceRequestSequence.current || !openRef.current) return
+      outcome.current.onPicked(record.anchorPath)
+    } catch (reason: unknown) {
+      if (request === createWorkspaceRequestSequence.current && openRef.current) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }
+    } finally {
+      if (request === createWorkspaceRequestSequence.current && openRef.current) setCreating(false)
+    }
+  }
+
+  /**
+   * Save a newly-added SSH host, refresh the list, select it, and return to the
+   * SSH form. The password is optional at creation; credentials are requested
+   * when browsing or connecting starts.
+   */
   const saveHost = async (): Promise<void> => {
     if (newHost.alias.trim() === '' || newHost.host.trim() === '' || newHost.user.trim() === '') {
       setError(tt('host.needFields'))
@@ -485,6 +604,9 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
       setHost(created.alias)
       setAddingHost(false)
       setNewHost({ alias: '', host: '', port: '22', user: '', password: '' })
+      setDirPath('')
+      setDirEntries([])
+      setSshListed(false)
     } catch (e: unknown) {
       if (request === createHostRequestSequence.current && openRef.current) {
         setError(e instanceof Error ? e.message : String(e))
@@ -494,280 +616,447 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     }
   }
 
-  // Position the dropdown under the trigger, clamped inside the viewport.
-  // The "add server" mini-form is taller — give it room so nothing clips.
-  const menuWidth = choice === 'menu' ? 200 : 360
-  const menuHeight = addingHost ? Math.min(560, window.innerHeight - 16) : 320
-  const rawTop = anchor !== undefined ? anchor.bottom + 4 : 56
-  const rawLeft = anchor !== undefined ? anchor.left : Math.max(8, window.innerWidth - menuWidth - 8)
-  const top = Math.max(8, Math.min(rawTop, window.innerHeight - menuHeight - 8))
-  const left = Math.max(8, Math.min(rawLeft, window.innerWidth - menuWidth - 8))
-  // Never exceed the space actually available to the RIGHT of the anchor: a
-  // trigger near the right edge (or a narrow window) shrinks the card instead of
-  // letting its content overflow and be clipped.
-  const width = Math.max(220, Math.min(menuWidth, window.innerWidth - left - 8))
+  if (!open) return null
+
+  const hasWslBridge = props.listWslDistros !== undefined && props.createWslWorkspace !== undefined
+  const sshDirectories = dirEntries.filter((entry) => entry.type === 'dir')
+  const wslDirectories = wslEntries.filter((entry) => entry.type === 'dir')
+  const options: Array<{ kind: WorkspaceKind; label: string; description: string; icon: ReactNode }> = [
+    { kind: 'local', label: tt('flow.local'), description: tt('flow.localDesc'), icon: <ComputerIcon size={16} /> },
+    { kind: 'ssh', label: tt('flow.ssh'), description: tt('flow.sshDesc'), icon: <CloudIcon size={16} /> },
+    { kind: 'wsl', label: tt('flow.wsl'), description: tt('flow.wslDesc'), icon: <TerminalIcon size={16} /> },
+  ]
+  const alert: ReactNode = error === null ? null : <div className={css.flowAlert} role="alert">{error}</div>
+  const closeDialog = (): void => {
+    if (!lockedRef.current) outcome.current.onCancel()
+  }
+  const paneIntro = (icon: ReactNode, heading: string, help: string): ReactElement => (
+    <div className={css.flowPaneIntro}>
+      <span className={css.flowPaneBadge} aria-hidden="true">{icon}</span>
+      <div className={css.flowPaneCopy}>
+        <h3 className={css.flowPaneTitle}>{heading}</h3>
+        <p className={css.flowPaneHelp}>{help}</p>
+      </div>
+    </div>
+  )
 
   return createPortal(
     <div
-      ref={menuRef}
-      className={css.menuDropdown}
-      data-ssh-workspace-flow-menu=""
-      role="menu"
-      style={{
-        top,
-        left,
-        width,
-        maxHeight: menuHeight,
-        overflowY: 'auto',
+      className={css.flowOverlay}
+      data-ssh-workspace-flow-dialog=""
+      data-flow-kind={kind}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) closeDialog()
       }}
-      onClick={(event) => event.stopPropagation()}
     >
-      {error !== null && <div className={css.dialogFail}>{error}</div>}
+      <div
+        ref={modalRef}
+        className={css.flowModal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <div className={css.flowHeader}>
+          <h2 id={titleId} className={css.flowTitle}>{tt('flow.title')}</h2>
+          <button
+            type="button"
+            className={css.flowClose}
+            aria-label={tt('flow.close')}
+            title={tt('flow.close')}
+            disabled={flowLocked}
+            onClick={closeDialog}
+          >
+            &times;
+          </button>
+        </div>
 
-        {choice === 'menu' && (
-          <>
-            <button
-              type="button"
-              className={css.menuItem}
-              role="menuitem"
-              disabled={busy}
-              onClick={pickLocal}
-            >
-              <span className={css.menuItemIcon}><ComputerIcon size={14} /></span>
-              <span>{tt('flow.local')}</span>
-            </button>
-            <button
-              type="button"
-              className={css.menuItem}
-              role="menuitem"
-              disabled={busy}
-              onClick={() => setChoice('ssh')}
-            >
-              <span className={css.menuItemIcon}><CloudIcon size={14} /></span>
-              <span>{tt('flow.ssh')}</span>
-            </button>
-            <button
-              type="button"
-              className={css.menuItem}
-              role="menuitem"
-              disabled={busy}
-              onClick={openWsl}
-            >
-              <span className={css.menuItemIcon}><ComputerIcon size={14} /></span>
-              <span>{tt('flow.wsl')}</span>
-            </button>
-            <div className={css.menuDivider} />
-            <button
-              type="button"
-              className={css.menuItem}
-              role="menuitem"
-              onClick={() => outcome.current.onCancel()}
-            >
-              <span>{tt('create.cancel')}</span>
-            </button>
-          </>
-        )}
+        <div className={css.flowBody}>
+          <div
+            className={css.flowTypes}
+            role="tablist"
+            aria-label={tt('flow.typesLabel')}
+            aria-orientation="vertical"
+          >
+            {options.map((option, index) => {
+              const selected = option.kind === kind
+              return (
+                <button
+                  key={option.kind}
+                  id={`${baseId}-tab-${option.kind}`}
+                  type="button"
+                  role="tab"
+                  className={css.flowType}
+                  aria-selected={selected}
+                  aria-controls={panelId}
+                  tabIndex={selected ? 0 : -1}
+                  aria-disabled={flowLocked || undefined}
+                  onClick={() => selectKind(option.kind)}
+                  onKeyDown={(event) => onTabKeyDown(event, index)}
+                >
+                  <span className={css.flowTypeIcon} aria-hidden="true">{option.icon}</span>
+                  <span className={css.flowTypeText}>
+                    <span className={css.flowTypeLabel}>{option.label}</span>
+                    <span className={css.flowTypeDesc}>{option.description}</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
 
-        {choice === 'ssh' && (
-          <div className={css.dialogGrid}>
-            {addingHost ? (
-              <>
-                <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label className={css.field}>
-                    <span>{tt('dialog.alias')}</span>
-                    <input value={newHost.alias} onChange={(e) => setNewHost((p) => ({ ...p, alias: e.target.value }))} placeholder="my-server" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.host')}</span>
-                    <input value={newHost.host} onChange={(e) => setNewHost((p) => ({ ...p, host: e.target.value }))} placeholder="1.2.3.4" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.port')}</span>
-                    <input value={newHost.port} onChange={(e) => setNewHost((p) => ({ ...p, port: e.target.value }))} inputMode="numeric" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.user')}</span>
-                    <input value={newHost.user} onChange={(e) => setNewHost((p) => ({ ...p, user: e.target.value }))} placeholder="root" spellCheck={false} />
-                  </label>
-                  <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-                    <span>{tt('dialog.password')}</span>
-                    <input type="password" value={newHost.password} onChange={(e) => setNewHost((p) => ({ ...p, password: e.target.value }))} spellCheck={false} />
-                    <span className={css.hostMeta}>{tt('dialog.passwordHint')}</span>
-                  </label>
-                </div>
-                <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-                  <button type="button" className={css.button} onClick={() => setAddingHost(false)} disabled={savingHost}>{tt('create.cancel')}</button>
-                  <button type="button" className={`${css.button} ${css.buttonPrimary}`} onClick={() => void saveHost()} disabled={savingHost}>
-                    {savingHost ? tt('create.connecting') : tt('host.save')}
+          <div
+            id={panelId}
+            className={css.flowPane}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${kind}`}
+          >
+          {kind === 'local' && (
+            <>
+              <div className={css.flowPaneScroll}>
+                {paneIntro(<ComputerIcon size={18} />, tt('flow.local'), tt('flow.localHelp'))}
+                {alert}
+                <div className={css.flowLocalCard}>
+                  <p className={css.flowLocalText}>{tt('flow.localHint')}</p>
+                  <button
+                    type="button"
+                    className={`${css.button} ${css.buttonPrimary} ${css.flowPrimaryAction}`}
+                    disabled={flowLocked}
+                    onClick={pickLocal}
+                  >
+                    <FolderIcon size={15} />
+                    <span>{tt('flow.chooseFolder')}</span>
                   </button>
+                  {localPicking && (
+                    <div className={css.flowLocalStatus} role="status">
+                      <span className={css.flowSpinner} aria-hidden="true" />
+                      <span>{tt('flow.picking')}</span>
+                    </div>
+                  )}
                 </div>
-              </>
-            ) : (
-              <>
-                <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-                  <span>{tt('create.host')}</span>
-                  <select value={host} disabled={loading} onChange={(event) => setHost(event.target.value)}>
-                    <option value="">{hosts.length === 0 ? tt('create.hostEmpty') : '—'}</option>
-                    {hosts.map((item) => (
-                      <option key={item.alias} value={item.alias}>{item.alias} ({item.user}@{item.host}:{item.port})</option>
-                    ))}
-                  </select>
-                </label>
+              </div>
+              <div className={css.flowFooter}>
+                <button type="button" className={css.button} disabled={flowLocked} onClick={closeDialog}>
+                  {tt('create.cancel')}
+                </button>
+              </div>
+            </>
+          )}
+
+          {kind === 'ssh' && (
+            <>
+              <div className={css.flowPaneScroll}>
+                {paneIntro(<CloudIcon size={18} />, tt('flow.ssh'), tt('flow.sshHelp'))}
+                {alert}
+                {addingHost ? (
+                  <>
+                    <h4 className={css.flowSectionTitle}>{tt('host.addTitle')}</h4>
+                    <p className={css.flowSectionHelp}>{tt('host.addHelp')}</p>
+                    <div className={`${css.flowForm} ${css.flowFieldGrid}`}>
+                      <label className={css.field}>
+                        <span>{tt('dialog.alias')}</span>
+                        <input
+                          value={newHost.alias}
+                          onChange={(e) => setNewHost((p) => ({ ...p, alias: e.target.value }))}
+                          placeholder="my-server"
+                          spellCheck={false}
+                          disabled={savingHost}
+                        />
+                      </label>
+                      <label className={css.field}>
+                        <span>{tt('dialog.host')}</span>
+                        <input
+                          value={newHost.host}
+                          onChange={(e) => setNewHost((p) => ({ ...p, host: e.target.value }))}
+                          placeholder="1.2.3.4"
+                          spellCheck={false}
+                          disabled={savingHost}
+                        />
+                      </label>
+                      <label className={css.field}>
+                        <span>{tt('dialog.port')}</span>
+                        <input
+                          value={newHost.port}
+                          onChange={(e) => setNewHost((p) => ({ ...p, port: e.target.value }))}
+                          inputMode="numeric"
+                          spellCheck={false}
+                          disabled={savingHost}
+                        />
+                      </label>
+                      <label className={css.field}>
+                        <span>{tt('dialog.user')}</span>
+                        <input
+                          value={newHost.user}
+                          onChange={(e) => setNewHost((p) => ({ ...p, user: e.target.value }))}
+                          placeholder="root"
+                          spellCheck={false}
+                          disabled={savingHost}
+                        />
+                      </label>
+                      <label className={`${css.field} ${css.flowFieldWide}`}>
+                        <span>{tt('dialog.password')}</span>
+                        <input
+                          type="password"
+                          value={newHost.password}
+                          onChange={(e) => setNewHost((p) => ({ ...p, password: e.target.value }))}
+                          spellCheck={false}
+                          disabled={savingHost}
+                        />
+                        <small className={css.fieldHint}>{tt('dialog.passwordHint')}</small>
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <div className={css.flowForm}>
+                    <label className={css.field}>
+                      <span>{tt('create.host')}</span>
+                      <select
+                        value={host}
+                        disabled={flowLocked}
+                        onChange={(event) => {
+                          setHost(event.target.value)
+                          setDirPath('')
+                          setDirEntries([])
+                          setSshListed(false)
+                          setError(null)
+                        }}
+                      >
+                        <option value="">
+                          {hosts.length === 0 ? tt('create.hostEmpty') : tt('create.hostPlaceholder')}
+                        </option>
+                        {hosts.map((item) => (
+                          <option key={item.alias} value={item.alias}>{item.alias} ({item.user}@{item.host}:{item.port})</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className={css.flowAddHost}
+                      disabled={flowLocked}
+                      onClick={() => { setError(null); setAddingHost(true) }}
+                    >
+                      <span aria-hidden="true">+</span>
+                      <span>{tt('host.add')}</span>
+                    </button>
+                    <label className={css.field}>
+                      <span>{tt('create.dir')}</span>
+                      <input
+                        value={dirPath}
+                        disabled={flowLocked}
+                        onChange={(event) => {
+                          setDirPath(event.target.value)
+                          setDirEntries([])
+                          setSshListed(false)
+                        }}
+                        placeholder={tt('create.dirPlaceholder')}
+                        spellCheck={false}
+                      />
+                    </label>
+                    <div className={css.flowPathActions}>
+                      <button
+                        type="button"
+                        className={css.button}
+                        disabled={flowLocked}
+                        onClick={() => void browse(host)}
+                      >
+                        {loadingTask === 'ssh-dir' ? tt('flow.loadingDir') : tt('create.browse')}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.button}
+                        disabled={flowLocked || !sshListed || dirPath === '/'}
+                        onClick={() => void browse(host, parentPath(dirPath))}
+                      >
+                        {tt('create.up')}
+                      </button>
+                    </div>
+                    {(sshListed || loadingTask === 'ssh-dir') && (
+                      <DirectoryList
+                        entries={sshDirectories}
+                        loading={loadingTask === 'ssh-dir'}
+                        loadingLabel={tt('flow.loadingDir')}
+                        emptyLabel={tt('flow.emptyDir')}
+                        ariaLabel={tt('create.dir')}
+                        disabled={flowLocked}
+                        onOpen={(name) => void browse(host, childPath(dirPath, name))}
+                      />
+                    )}
+                    <label className={css.field}>
+                      <span>{tt('create.titleLabel')}</span>
+                      <input
+                        value={title}
+                        disabled={flowLocked}
+                        onChange={(event) => setTitle(event.target.value)}
+                        placeholder={tt('create.titlePlaceholder')}
+                        spellCheck={false}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+              <div className={css.flowFooter}>
+                {addingHost ? (
+                  <>
+                    <button
+                      type="button"
+                      className={css.button}
+                      disabled={savingHost}
+                      onClick={() => { setAddingHost(false); setError(null) }}
+                    >
+                      {tt('create.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${css.button} ${css.buttonPrimary}`}
+                      disabled={flowLocked}
+                      onClick={() => void saveHost()}
+                    >
+                      {savingHost ? tt('host.saving') : tt('host.save')}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className={css.button} disabled={flowLocked} onClick={closeDialog}>
+                      {tt('create.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${css.button} ${css.buttonPrimary}`}
+                      disabled={flowLocked}
+                      onClick={() => void createSsh()}
+                    >
+                      {creating ? tt('create.connecting') : tt('create.submit')}
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+
+          {kind === 'wsl' && (
+            <>
+              <div className={css.flowPaneScroll}>
+                {paneIntro(<TerminalIcon size={18} />, tt('flow.wsl'), tt('flow.wslHelp'))}
+                {alert}
+                {!hasWslBridge || (loadingTask === 'wsl-distros' && wslDistros.length === 0) ? (
+                  hasWslBridge ? (
+                    <div className={css.flowLoadingState} role="status">
+                      <span className={css.flowSpinner} aria-hidden="true" />
+                      <span>{tt('flow.loadingDistros')}</span>
+                    </div>
+                  ) : null
+                ) : (
+                  <div className={css.flowForm}>
+                    <div className={css.flowFieldGrid}>
+                      <label className={css.field}>
+                        <span>{tt('wsl.distro')}</span>
+                        <select
+                          value={wslDistro}
+                          disabled={flowLocked || wslDistros.length === 0}
+                          onChange={(event) => {
+                            const next = event.target.value
+                            setWslDistro(next)
+                            setWslPath('')
+                            setWslEntries([])
+                            setWslListed(false)
+                            setError(null)
+                            void browseWsl(next, '')
+                          }}
+                        >
+                          {wslDistros.map((name) => <option key={name} value={name}>{name}</option>)}
+                        </select>
+                      </label>
+                      <label className={css.field}>
+                        <span>{tt('wsl.user')}</span>
+                        <input
+                          value={wslUser}
+                          disabled={flowLocked}
+                          onChange={(event) => setWslUser(event.target.value)}
+                          placeholder={tt('wsl.userPlaceholder')}
+                          spellCheck={false}
+                        />
+                      </label>
+                    </div>
+                    <label className={css.field}>
+                      <span>{tt('wsl.path')}</span>
+                      <input
+                        value={wslPath}
+                        disabled={flowLocked}
+                        onChange={(event) => {
+                          setWslPath(event.target.value)
+                          setWslEntries([])
+                          setWslListed(false)
+                        }}
+                        placeholder={tt('wsl.pathPlaceholder')}
+                        spellCheck={false}
+                      />
+                    </label>
+                    <div className={css.flowPathActions}>
+                      <button
+                        type="button"
+                        className={css.button}
+                        disabled={flowLocked || wslDistro === ''}
+                        onClick={() => void browseWsl(wslDistro, '')}
+                      >
+                        {tt('wsl.home')}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.button}
+                        disabled={flowLocked || !wslListed || wslDistro === '' || wslPath === '/'}
+                        onClick={() => void browseWsl(wslDistro, parentPath(wslPath))}
+                      >
+                        {tt('create.up')}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.button}
+                        disabled={flowLocked || wslDistro === ''}
+                        onClick={() => void browseWsl(wslDistro, wslPath)}
+                      >
+                        {loadingTask === 'wsl-dir' ? tt('flow.loadingDir') : tt('create.browse')}
+                      </button>
+                    </div>
+                    {(wslListed || loadingTask === 'wsl-dir') && (
+                      <DirectoryList
+                        entries={wslDirectories}
+                        loading={loadingTask === 'wsl-dir'}
+                        loadingLabel={tt('flow.loadingDir')}
+                        emptyLabel={tt('flow.emptyDir')}
+                        ariaLabel={tt('wsl.path')}
+                        disabled={flowLocked}
+                        onOpen={(name) => void browseWsl(wslDistro, childPath(wslPath, name))}
+                      />
+                    )}
+                    <label className={css.field}>
+                      <span>{tt('wsl.title')}</span>
+                      <input
+                        value={wslTitle}
+                        disabled={flowLocked}
+                        onChange={(event) => setWslTitle(event.target.value)}
+                        placeholder={tt('wsl.titlePlaceholder')}
+                        spellCheck={false}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+              <div className={css.flowFooter}>
+                <button type="button" className={css.button} disabled={flowLocked} onClick={closeDialog}>
+                  {tt('create.cancel')}
+                </button>
                 <button
                   type="button"
-                  className={css.menuItem}
-                  style={{ gridColumn: '1 / -1', padding: '5px 8px' }}
-                  disabled={loading}
-                  onClick={() => setAddingHost(true)}
+                  className={`${css.button} ${css.buttonPrimary}`}
+                  disabled={flowLocked || wslDistro === ''}
+                  onClick={() => void createWsl()}
                 >
-                  <span className={css.menuItemIcon}>＋</span>
-                  <span>{tt('host.add')}</span>
-                </button>
-                <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-                  <span>{tt('create.dir')}</span>
-                  <input value={dirPath} disabled={loading} onChange={(event) => setDirPath(event.target.value)} placeholder={tt('create.dirPlaceholder')} spellCheck={false} />
-                </label>
-                <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-                  <button type="button" className={css.button} disabled={busy || loading} onClick={() => void browse(host)}>
-                    {loading ? tt('create.connecting') : tt('create.browse')}
-                  </button>
-                </div>
-                <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-                  <span>{tt('create.titleLabel')}</span>
-                  <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={tt('create.titlePlaceholder')} spellCheck={false} />
-                </label>
-              </>
-            )}
-            {!addingHost && (
-              <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-                <button type="button" className={css.button} onClick={() => setChoice('menu')} disabled={busy || creating || loading}>{tt('create.cancel')}</button>
-                <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={busy || creating || loading} onClick={() => void createSsh()}>
                   {creating ? tt('create.connecting') : tt('create.submit')}
                 </button>
               </div>
-            )}
+            </>
+          )}
           </div>
-        )}
-
-        {/* The native picker is open (or its service is missing and the
-            failure is being reported). Rendering this state explicitly is the
-            point: without it the dropdown showed an EMPTY white strip while
-            waiting — the symptom "点击后没有任何反应". */}
-        {choice === 'picking-local' && (
-          <div className={css.dialogGrid}>
-            <div className={css.dialogInfo} role="status">{tt('flow.picking')}</div>
-            <div className={css.dialogActions}>
-              <button type="button" className={css.button} onClick={() => outcome.current.onCancel()}>
-                {tt('create.cancel')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {choice === 'browsing' && (
-          <div className={css.dialogGrid} style={{ gridTemplateColumns: '1fr' }}>
-            <div className={css.field} style={{ gridColumn: '1' }}>
-              <span>
-                {tt('create.browse')} · <span className={css.ellipsis} title={host}>{host}</span>
-              </span>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className={css.button}
-                  disabled={loading || dirPath === '/'}
-                  onClick={() => {
-                    const parent = dirPath.split('/').slice(0, -1).join('/') || '/'
-                    void browse(host, parent)
-                  }}
-                >
-                  {tt('create.up')}
-                </button>
-                <span className={css.hostMeta} style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{tt('create.current')}{dirPath}</span>
-              </div>
-            </div>
-            <div style={{ gridColumn: '1', maxHeight: 240, overflow: 'auto', border: '1px solid var(--aion-border, rgba(128,128,128,0.25))', borderRadius: 8, padding: 6 }}>
-              {loading && <div className={css.dialogInfo}>{tt('create.connecting')}</div>}
-              {dirEntries.filter((entry) => entry.type === 'dir').map((entry) => (
-                <button
-                  key={entry.name}
-                  type="button"
-                  className={css.hostRow}
-                  disabled={loading}
-                  style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 6, alignItems: 'center', border: 'none', background: 'transparent', cursor: loading ? 'default' : 'pointer', padding: '4px 6px' }}
-                  onClick={() => { void browse(host, `${dirPath.replace(/\/+$/, '')}/${entry.name}`) }}
-                >
-                  <span>📁</span>
-                  <span className={css.hostAlias}>{entry.name}</span>
-                </button>
-              ))}
-            </div>
-            <div className={css.dialogActions} style={{ gridColumn: '1' }}>
-              <button type="button" className={css.button} disabled={loading} onClick={() => setChoice('ssh')}>{tt('create.cancel')}</button>
-              <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={loading} onClick={() => setChoice('ssh')}>
-                {tt('flow.useThisDir')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {choice === 'wsl' && (
-          <div className={css.dialogGrid}>
-            {loading && wslDistros.length === 0 && <div className={css.dialogInfo} style={{ gridColumn: '1 / -1' }}>{tt('create.connecting')}</div>}
-            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-              <span>{tt('wsl.distro')}</span>
-              <select
-                value={wslDistro}
-                disabled={loading || creating || wslDistros.length === 0}
-                onChange={(event) => {
-                  const next = event.target.value
-                  setWslDistro(next)
-                  setWslPath('')
-                  setWslEntries([])
-                  void browseWsl(next, '')
-                }}
-              >
-                {wslDistros.map((name) => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label>
-            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-              <span>{tt('wsl.user')}</span>
-              <input value={wslUser} onChange={(event) => setWslUser(event.target.value)} placeholder={tt('wsl.userPlaceholder')} spellCheck={false} />
-            </label>
-            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-              <span>{tt('wsl.path')}</span>
-              <input value={wslPath} onChange={(event) => setWslPath(event.target.value)} placeholder={tt('wsl.pathPlaceholder')} spellCheck={false} />
-            </label>
-            <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'center' }}>
-              <button type="button" className={css.button} disabled={loading || creating || wslDistro === ''} onClick={() => void browseWsl(wslDistro, '')}>{tt('wsl.home')}</button>
-              <button type="button" className={css.button} disabled={loading || creating || wslPath === '/' || wslDistro === ''} onClick={() => void browseWsl(wslDistro, wslPath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/')}>{tt('create.up')}</button>
-              <button type="button" className={css.button} disabled={loading || creating || wslDistro === ''} onClick={() => void browseWsl(wslDistro, wslPath)}>{tt('create.browse')}</button>
-            </div>
-            <div style={{ gridColumn: '1 / -1', maxHeight: 140, overflow: 'auto', border: '1px solid var(--aion-border, rgba(128,128,128,0.25))', borderRadius: 8, padding: 4 }}>
-              {wslEntries.filter(entry => entry.type === 'dir').slice(0, 100).map((entry) => (
-                <button
-                  key={entry.name}
-                  type="button"
-                  className={css.hostRow}
-                  disabled={loading || creating}
-                  style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 6, alignItems: 'center', border: 'none', background: 'transparent', cursor: loading ? 'default' : 'pointer', padding: '3px 6px' }}
-                  onClick={() => void browseWsl(wslDistro, `${wslPath.replace(/\/+$/, '')}/${entry.name}`)}
-                >
-                  <span>{entry.name}</span>
-                </button>
-              ))}
-            </div>
-            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-              <span>{tt('create.titleLabel')}</span>
-              <input value={wslTitle} onChange={(event) => setWslTitle(event.target.value)} placeholder={tt('create.titlePlaceholder')} spellCheck={false} />
-            </label>
-            <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-              <button type="button" className={css.button} disabled={busy || creating} onClick={() => setChoice('menu')}>{tt('create.cancel')}</button>
-              <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={busy || creating || loading || wslDistro === ''} onClick={() => void createWsl()}>
-                {creating ? tt('create.connecting') : tt('create.submit')}
-              </button>
-            </div>
-          </div>
-        )}
+        </div>
+      </div>
     </div>,
     document.body,
   )

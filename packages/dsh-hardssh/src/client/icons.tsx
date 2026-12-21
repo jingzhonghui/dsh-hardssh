@@ -48,3 +48,40 @@ export function CloudIcon({ size = 14, className }: IconProps): ReactElement {
     </svg>
   )
 }
+
+/** Folder icon used by the shared directory browser. */
+export function FolderIcon({ size = 14, className }: IconProps): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M3.75 6.5A2.25 2.25 0 0 1 6 4.25h3.1c.6 0 1.17.24 1.59.66l1.37 1.34H18A2.25 2.25 0 0 1 20.25 8.5v9A2.25 2.25 0 0 1 18 19.75H6A2.25 2.25 0 0 1 3.75 17.5v-11Z" />
+    </svg>
+  )
+}
+
+/** Terminal-window icon: a WSL (Linux) distribution workspace. */
+export function TerminalIcon({ size = 14, className }: IconProps): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="3.25" y="4.25" width="17.5" height="15.5" rx="2.5" />
+      <path d="m7 9 3 2.75L7 14.5M12.5 15h4" />
+    </svg>
+  )
+}

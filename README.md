@@ -1,6 +1,6 @@
 # dsh-hardssh
 
-[![version](https://img.shields.io/badge/version-0.2.10-4D6BFE)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.1-4D6BFE)](CHANGELOG.md)
 [![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.4-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
@@ -14,7 +14,7 @@
 
 ### 原生 WSL 工作区（v0.3.0，Windows）
 
-Windows 宿主新增内置 `wsl` provider：在 **Add workspace** 选择 **WSL 工作区…**，挑选已安装的 WSL 发行版（可选 Linux 用户）、设置 Linux 工作目录即可。
+Windows 宿主新增内置 `wsl` provider：点击左侧栏「工作区」标题右侧的 `+`，会弹出**左侧选择工作区类型、右侧填写对应信息**的「添加工作区」对话框；在左侧选择 **WSL 工作区**，右侧挑选已安装的 WSL 发行版（可选 Linux 用户）、设置 Linux 工作目录即可。
 会话内的 `read` / `write` / `edit` / `apply_patch` / `bash` / `glob` / `grep` 与终端经 `ctx.fs` / `ctx.subprocess` 透明进入 WSL，**直接通过 `wsl.exe --exec` 与 Linux 用户态通信，不需要在 WSL 内安装或启动 `sshd`/OpenSSH**，也不使用 UNC 作为文件传输。
 
 - 首期验证基线：Windows + WSL2 + Ubuntu 22.04（GNU/coreutils、`/bin/sh`、`stat`、`find -printf`、`grep -Z`、`realpath -z/-m`、`timeout`、`mktemp`）。无 `rg` 时搜索走 GNU `find/grep` 模板。
@@ -182,7 +182,7 @@ NPM 包页面：https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 ## 快速开始
 
 1. **添加主机**：`~/.ssh/config` 里已有的主机会**自动出现在列表里**，无需导入；也可以在左侧「SSH 工作区」面板 → 新建服务器，填别名/主机/端口/用户名——**密码可留空**（有 key/agent 时直接直连，否则首次使用时再输入密码）。
-2. **添加 SSH 工作区**：侧边栏「添加工作区」→ SSH 工作区 → 选服务器 → 浏览远端目录（首次会自动弹出连接：未信任则先确认主机指纹；有可用 key 时不询问密码）→ 命名创建。
+2. **添加 SSH 工作区**：点击侧边栏「工作区」标题右侧的 `+`（悬停提示「添加工作区」），在弹出的双栏对话框左侧选择 **SSH 工作区**，右侧选择服务器、浏览或填写远端目录（首次会自动弹出连接：未信任则先确认主机指纹；有可用 key 时不询问密码）、命名并创建。左侧可随时切换本地 / SSH / WSL，已填内容会保留。
 3. **开始操作**：在这个工作区的会话里读写文件、运行命令即是远端执行；左侧面板出现远端目录标识与连接徽章。
 4. **SSH 运维**：切到该 SSH 工作区的会话，右侧栏标签条「+」→ SSH（或右侧栏引导页入口）打开操作台——终端 / 传输 / 隧道 / 命令都自动作用于**当前会话所在的服务器**。
 
