@@ -34,6 +34,7 @@ import type {
 import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Context } from '@deepseek-ai/cordis'
+import { posix } from 'node:path'
 import { translateAnchorPath } from './anchor-path.ts'
 import { isPathUnder } from '../base/anchor-path.ts'
 
@@ -108,9 +109,21 @@ function belongsToRemoteWorld(path: string, deps: Pick<SwitchFsDeps, 'localRoots
   return true
 }
 
+/** Normalize a POSIX workspace root for lexical comparison (no trailing slash except `/`). */
+function normalizeRemoteRoot(root: string): string {
+  return posix.resolve('/', root)
+}
+
 /** The routing filesystem facade. */
 export class SwitchFileSystem extends FileSystem {
   private readonly local: FileSystem
+  /**
+   * Canonical remote-root target key per remote world namespace, learned when
+   * that root is resolved. `processPath` uses it to recognize a target that IS
+   * the workspace root (also when the remote root is reached through a
+   * symlink) and report the session-facing anchor instead of the server path.
+   */
+  private readonly rootTargetKeys = new Map<string, string>()
 
   constructor(ctx: Context, private readonly deps: SwitchFsDeps) {
     super(ctx)
@@ -235,6 +248,21 @@ export class SwitchFileSystem extends FileSystem {
       return { targetKey: String(raw.targetKey) as FsTarget['targetKey'], displayPath: raw.displayPath }
     }
     const raw = await world.backend.resolve(effectivePath, this.remoteOpts(world, opts))
+    if (
+      world.namespace !== ''
+      && world.anchorPath !== undefined
+      && world.remoteRoot !== undefined
+      && normalizeRemoteRoot(raw.displayPath) === normalizeRemoteRoot(world.remoteRoot)
+    ) {
+      // DSH canonicalizes a workspace path through the active `ctx.fs`:
+      // `fs.processPath(await fs.resolve(workspace.path))`. The host workspace
+      // registry records the LOCAL anchor as that path, so the canonical
+      // session header cwd must stay the anchor — otherwise the registry's
+      // attachSession() cannot `realpath` the header cwd on the host
+      // (session/workspace-attach-failed). Remember the backend's canonical
+      // root target key now, while the request is known to name the root.
+      this.rootTargetKeys.set(world.namespace, String(raw.targetKey))
+    }
     return {
       targetKey: this.encode(String(raw.targetKey), world.namespace) as FsTarget['targetKey'],
       displayPath: raw.displayPath,
@@ -267,7 +295,18 @@ export class SwitchFileSystem extends FileSystem {
   override processPath(target: FsTarget): string {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new Error('fs-ssh: cannot route stale workspace target')
-    return decoded.world.backend.processPath({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath })
+    const world = decoded.world
+    if (world.namespace !== '' && world.anchorPath !== undefined && world.remoteRoot !== undefined) {
+      const recordedRoot = this.rootTargetKeys.get(world.namespace)
+      // A target produced by resolve() for the workspace root carries the
+      // backend's canonical root key (recorded above). The lexical fallback
+      // keeps hand-built root targets working before any resolve() ran.
+      const isRoot = recordedRoot !== undefined
+        ? decoded.rawKey === recordedRoot
+        : decoded.rawKey === normalizeRemoteRoot(world.remoteRoot)
+      if (isRoot) return world.anchorPath
+    }
+    return world.backend.processPath({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath })
   }
 
   override fileUrl(target: FsTarget): string {

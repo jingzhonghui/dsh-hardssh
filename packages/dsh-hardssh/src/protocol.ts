@@ -77,6 +77,7 @@ export const WORKSPACE_API = {
   sshWorkspaceDir: WORKSPACE_API_BASE + '/ws/dir',
   wslWorkspaces: WORKSPACE_API_BASE + '/wsl/ws',
   wslDistros: WORKSPACE_API_BASE + '/wsl/distros',
+  wslRunning: WORKSPACE_API_BASE + '/wsl/running',
   wslWorkspaceDir: WORKSPACE_API_BASE + '/wsl/dir',
 } as const
 

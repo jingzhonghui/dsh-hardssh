@@ -64,6 +64,8 @@ export interface WorkspaceStoreView {
   remove(id: string): Promise<boolean>
   /** Persist the DSH host workspace id (sidebar row identity) on the record. */
   rememberShellWorkspace(id: string, shellWorkspaceId: string): Promise<void>
+  /** Remove plugin records bound to one DSH host workspace id (native host deletion sync). */
+  removeByShellWorkspaceId(shellWorkspaceId: string): Promise<boolean>
   /** The shared anchor root (fail-closed gating before the runtime is ready). */
   anchorsRoot(): string
 }
@@ -326,6 +328,26 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     await this.core.update(id, {
       extensions: { ...(existing.extensions ?? {}), shellWorkspaceId },
     })
+  }
+
+  /**
+   * Remove every managed (SSH/WSL) record whose remembered DSH host workspace
+   * id was deleted through DSH's own workspace controller. The native sidebar
+   * deletion never touches this ledger; without this mirror the binding
+   * survives and startup reconciliation resurrects the row on the next launch.
+   * @param shellWorkspaceId - DSH workspace id from the deletion event.
+   * @returns whether at least one plugin record was removed.
+   */
+  async removeByShellWorkspaceId(shellWorkspaceId: string): Promise<boolean> {
+    await this.ready
+    if (shellWorkspaceId === '') return false
+    const records = (await this.core.list()).filter(record =>
+      isManagedProvider(record.provider.id) && record.extensions?.shellWorkspaceId === shellWorkspaceId)
+    let removed = false
+    for (const record of records) {
+      if (await this.core.remove(record.id)) removed = true
+    }
+    return removed
   }
 
   /** WorkspaceCore.remove() is the generic delete; the anchor directory stays in place (the host workspace may still reference it). */

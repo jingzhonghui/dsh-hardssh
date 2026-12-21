@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
@@ -349,6 +352,67 @@ describe('SwitchFileSystem cwd routing', () => {
     const sibling = await facade.resolve(`${anchorB}/src/main.ts`, { cwd: anchorA })
     expect(String(sibling.targetKey)).toBe('ssh:ws-1:remote-b:/srv/b/src/main.ts')
     expect(localResolve).not.toHaveBeenCalled()
+  })
+
+  it('keeps the session cwd canonicalized to the local anchor (DSH workspace attach)', async () => {
+    // DSH SessionCommandController.canonical(cwd) records
+    // `ctx.fs.processPath(await ctx.fs.resolve(cwd))` as the session header cwd,
+    // and the host workspace registry later attaches the session only when
+    // Node's realpath(header.cwd) equals the registered workspace path (the
+    // local anchor). The remote backend must still see the remote root for
+    // every file operation; only the canonical spelling of the ROOT target is
+    // the anchor. A WSL workspace on Windows failed here with
+    // session/workspace-attach-failed because the header recorded the Linux path.
+    const anchor = mkdtempSync(join(tmpdir(), 'dsh-anchor-canon-'))
+    try {
+      const remoteRoot = '/home/me/project'
+      // The remote root is reached through a symlink on the server, so its
+      // canonical target key deliberately differs from the recorded root.
+      const remoteResolve = vi.fn(async (path: string) => ({
+        targetKey: path === remoteRoot ? '/mnt/real/project' : path,
+        displayPath: path,
+      }))
+      const remoteProcessPath = vi.fn((target: { targetKey: string }) => String(target.targetKey))
+      const remote = { resolve: remoteResolve, processPath: remoteProcessPath } as unknown as FileSystem
+      const local = { resolve: vi.fn(), processPath: vi.fn((target: { targetKey: string }) => String(target.targetKey)) } as unknown as FileSystem
+      const world: WorkspaceWorld = { backend: remote, namespace: 'wfs://ws-1/', anchorPath: anchor, remoteRoot }
+      const ownsAnchor = (path: string | undefined): boolean =>
+        path !== undefined && (path === anchor || path.startsWith(`${anchor}\\`) || path.startsWith(`${anchor}/`))
+      const facade = new SwitchFileSystem(new Context(), {
+        local,
+        worldFor: cwd => (ownsAnchor(cwd) ? world : { backend: local, namespace: '' }),
+        worldForNamespace: namespace => (namespace === world.namespace ? world : undefined),
+        worldForAnchorPath: path => (ownsAnchor(path) ? world : undefined),
+      })
+
+      // Production shape: resolve() is called with the anchor as the path and
+      // no cwd option.
+      const rootTarget = await facade.resolve(anchor)
+      expect(remoteResolve).toHaveBeenCalledWith(remoteRoot, undefined)
+      expect(String(rootTarget.targetKey)).toBe('wfs://ws-1//mnt/real/project')
+      const recordedCwd = facade.processPath(rootTarget)
+      expect(recordedCwd).toBe(anchor)
+      expect(realpathSync(recordedCwd)).toBe(realpathSync(anchor))
+      expect(remoteProcessPath).not.toHaveBeenCalled()
+      expect(local.processPath).not.toHaveBeenCalled()
+
+      // Everything below the root still reports its genuine server path, so
+      // tool results and change records keep pointing at real remote files.
+      const child = await facade.resolve(`${anchor}\\src\\main.ts`)
+      expect(remoteResolve).toHaveBeenLastCalledWith('/home/me/project/src/main.ts', undefined)
+      expect(facade.processPath(child)).toBe('/home/me/project/src/main.ts')
+      expect(remoteProcessPath).toHaveBeenCalledTimes(1)
+
+      // The explicit remote-root spelling (inside a bound session) names the
+      // same workspace root; once the root has been observed, its canonical
+      // key is recognized as well.
+      const explicitRoot = await facade.resolve(remoteRoot, { cwd: anchor })
+      expect(facade.processPath(explicitRoot)).toBe(anchor)
+      const canonicalRootKey = { targetKey: 'wfs://ws-1//mnt/real/project', displayPath: remoteRoot } as never
+      expect(facade.processPath(canonicalRootKey)).toBe(anchor)
+    } finally {
+      rmSync(anchor, { recursive: true, force: true })
+    }
   })
 })
 

@@ -4,6 +4,18 @@
 
 ## v0.3.1 — 2026-12-21
 
+### 修复 WSL 工作区新建会话失败（`session/workspace-attach-failed`）
+
+- **根因**：DSH 0.3.0-rc.4 创建会话时通过当前 `ctx.fs` 规范化 `cwd`（`processPath(await resolve(workspace.path))`）。插件把锚点路径解析到远端根后，`processPath` 返回了 WSL 内的 Linux 路径，会话头记录的 `cwd` 因此变成 `/home/...`；宿主工作区注册表 `attachSession` 用 Node 的 `realpath` 在 Windows 上校验该路径时失败，尽管工作区注册时记录的是 `C:\Users\...\.dsh\ssh-workspaces\<id>` 本地锚点。
+- **修复**：`SwitchFileSystem` 在解析到远端工作区根时记住其后端规范目标键；`processPath` 只对「工作区根」目标返回本地锚点，根下的文件/子目录仍返回真实远端路径。文件读写、搜索、`readdir` 与子进程路由不变，会话 `cwd` 稳定为本地锚点，DSH `attachSession` 的 `realpath` 校验通过。
+- **测试**：`tests/switch.test.ts` 新增工作区根规范化回归用例（含远端根经符号链接到达的场景）；`tests/wsl/native-wsl.integration.test.ts` 新增真实 Ubuntu-22.04 WSL 集成用例，验证锚点 `realpath` 一致且同一根目标仍能列出 WSL 内文件。默认套件 84 个文件、787 passed / 6 skipped，类型检查、插件构建与真实 WSL 集成测试均通过。
+
+### 修复 WSL 工作区徽章不点亮、原生删除远程工作区后重启又出现
+
+- **WSL 徽章**：侧边栏云朵徽章此前只按 SSH 连接池着色，WSL 发行版永远不会出现在 SSH 池里，因此一直是灰色。新增 `GET /api/dsh-hardssh/wsl/running`（只读 `wsl.exe --list --running --quiet`，服务端短缓存 5 秒，非 Windows 返回空集），客户端轮询仅在存在 WSL 工作区时查询；WSL 徽章按对应发行版是否处于 Running 状态点亮/置灰，不再与同名 SSH 主机串台。SSH 徽章逻辑保持不变。
+- **原生删除同步**：在 DSH 侧边栏或工作区控制器里删除远程工作区只删宿主 `workspace` 注册，插件台账仍保留绑定；重启时 `reconcileHostWorkspaces` 又把它注册回来。现在宿主侧监听 DSH 存储域的 `domain/changed`，仅对 `domain='workspace' / table='workspaces' / operation='deleted'` 事件按 `shellWorkspaceId` 立即删除台账中的对应 SSH/WSL 记录，因此删除即时生效且重启不再复现；插件自己通过管理面板删除时两条删除路径并发也按成功处理（幂等）。
+- **测试**：新增 `tests/host-workspace-sync.test.ts`（事件筛选、跨上下文监听、失败隔离）、`tests/client/workspace-badges.test.ts` 徽章状态用例、路由删除竞态与 WSL 运行状态用例、`GenericWorkspaceStore.removeByShellWorkspaceId` 过滤用例；真实 WSL 集成测试补充 `listRunningWslDistros()` 断言。
+
 ### 添加工作区改为「左选类型、右填信息」的双栏弹窗
 
 - **入口更明确**：点击侧边栏「工作区」标题右侧的 `+` 后，不再是带定位计算的窄下拉菜单，而是居中模态对话框。左侧纵向列出「本地工作区 / SSH 工作区 / WSL 工作区」，右侧显示当前类型所需的表单；切换类型不会关闭弹窗，各类型已填的字段会保留。

@@ -4,11 +4,16 @@
  *   DSH_WSL_INTEGRATION=1 [DSH_WSL_TEST_DISTRO=Ubuntu-22.04] pnpm exec vitest run tests/wsl/native-wsl.integration.test.ts
  */
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { WslEngine } from '../../src/wsl/engine.ts'
-import { listWslDistros } from '../../src/wsl/distro.ts'
+import { listRunningWslDistros, listWslDistros } from '../../src/wsl/distro.ts'
 import { WslWorkspaceConnection } from '../../src/providers/wsl/provider.ts'
+import { SwitchFileSystem, type WorkspaceWorld } from '../../src/switch/switch-fs.ts'
 
 const enabled = process.platform === 'win32' && process.env.DSH_WSL_INTEGRATION === '1'
 const distro = process.env.DSH_WSL_TEST_DISTRO ?? 'Ubuntu-22.04'
@@ -81,6 +86,58 @@ describe.skipIf(!enabled)('native WSL integration (Ubuntu + GNU userland)', () =
     } finally {
       await engine.rm('', root, true).catch(() => {})
       await connection.close()
+    }
+  }, 90_000)
+
+  it('canonicalizes the session cwd to the Windows anchor while file operations reach WSL (DSH workspace attach)', async () => {
+    const ctx = new Context()
+    const root = `/tmp/dsh-wsl-anchor-${randomUUID().slice(0, 8)}`
+    const anchor = mkdtempSync(join(tmpdir(), 'dsh-wsl-anchor-'))
+    const engine = new WslEngine(distro, { root, context: ctx })
+    const connection = new WslWorkspaceConnection('it-anchor', engine, distro, root, ctx)
+    try {
+      await engine.mkdir('', root)
+      // The badge feed (`--list --running --quiet`) reports a distribution once
+      // it is alive, without starting one itself.
+      const live = await listRunningWslDistros()
+      expect(live.ok).toBe(true)
+      expect(live.distros.map(entry => entry.name)).toContain(distro)
+      const remoteFs = connection.get('workspace.fs') as FileSystem
+      const world: WorkspaceWorld = {
+        backend: remoteFs,
+        namespace: `wfs://it-anchor/`,
+        anchorPath: anchor,
+        remoteRoot: root,
+      }
+      const local = {
+        resolve: async () => { throw new Error('anchor must route to WSL, not the local filesystem') },
+        processPath: () => { throw new Error('anchor must not be canonicalized by the local backend') },
+      } as unknown as FileSystem
+      const facade = new SwitchFileSystem(ctx, {
+        local,
+        worldForAnchorPath: path => (path === anchor ? world : undefined),
+        worldFor: cwd => (cwd === anchor ? world : { backend: local, namespace: '' }),
+        worldForNamespace: namespace => (namespace === world.namespace ? world : undefined),
+      })
+
+      // Mirrors DSH SessionCommandController.canonical(workspace.path).
+      const canonicalCwd = facade.processPath(await facade.resolve(anchor))
+      expect(canonicalCwd).toBe(anchor)
+      // Mirrors WorkspaceEntity.attachSession(): Node realpath on the Host must
+      // resolve the recorded header cwd to the registered workspace path.
+      expect(realpathSync(canonicalCwd)).toBe(realpathSync(anchor))
+
+      // The very same root target still lists the real WSL workspace contents.
+      await remoteFs.writeText(await remoteFs.resolve('from-windows.txt'), 'ok\n')
+      const entries = await facade.listDir(await facade.resolve(anchor))
+      expect(entries.some(entry => entry.name === 'from-windows.txt')).toBe(true)
+      // A child target keeps its genuine Linux process path.
+      const child = await facade.resolve('from-windows.txt', { cwd: anchor })
+      expect(facade.processPath(child)).toBe(`${root}/from-windows.txt`)
+    } finally {
+      await engine.rm('', root, true).catch(() => {})
+      await connection.close()
+      rmSync(anchor, { recursive: true, force: true })
     }
   }, 90_000)
 })

@@ -20,6 +20,46 @@ import { anchorLabels, replaceAnchorPaths } from './anchor-display.ts'
 const PROJECT_ROW_SELECTOR = '[class*="projectRow"]'
 const TITLE_SELECTOR = '[class*="title"]'
 
+/** One plugin workspace record as the badge decorator sees it. */
+export interface WorkspaceBadgeEntry {
+  id: string
+  title: string
+  alias: string
+  remoteRoot: string
+  anchorPath?: string
+  providerId?: string
+  distro?: string
+}
+
+/** Row-key lookup target (a subset of the record: badge identity + provider). */
+export interface WorkspaceBadgeTarget {
+  alias: string
+  remoteRoot: string
+  providerId?: string
+  distro?: string
+}
+
+/**
+ * Live badge state for one workspace. SSH workspaces follow the pooled SSH
+ * connection (and the client's connecting probes). Native WSL workspaces have
+ * no SSH pool entry — their execution world is a local distribution, so they
+ * are lit while that distribution is running and gray while it is stopped.
+ */
+export function badgeConnectionState(
+  target: WorkspaceBadgeTarget,
+  connected?: ReadonlySet<string>,
+  connecting?: ReadonlySet<string>,
+  runningWsl?: ReadonlySet<string>,
+): 'connected' | 'disconnected' | 'connecting' {
+  if (target.providerId === 'wsl') {
+    const distro = target.distro ?? target.alias
+    return runningWsl?.has(distro) === true ? 'connected' : 'disconnected'
+  }
+  return connecting?.has(target.alias) === true
+    ? 'connecting'
+    : connected?.has(target.alias) === true ? 'connected' : 'disconnected'
+}
+
 /** Render a small remote badge element. The cloud icon marks "remote";
  *  connected servers render in DeepSeek blue, disconnected stay gray; a
  *  connecting server rotates a small spinner instead. The tooltip shows the
@@ -81,12 +121,13 @@ function ensureSpinnerStyle(): void {
  * @returns disposer.
  */
 export function mountWorkspaceBadges(
-  workspaces: Array<{ id: string; title: string; alias: string; remoteRoot: string; anchorPath?: string }>,
+  workspaces: WorkspaceBadgeEntry[],
   connected?: ReadonlySet<string>,
   connecting?: ReadonlySet<string>,
-  byWorkspaceId?: ReadonlyMap<string, { alias: string; remoteRoot: string }>,
+  byWorkspaceId?: ReadonlyMap<string, WorkspaceBadgeTarget>,
+  runningWsl?: ReadonlySet<string>,
 ): () => void {
-  const byTitle = new Map<string, { alias: string; remoteRoot: string }>()
+  const byTitle = new Map<string, WorkspaceBadgeEntry>()
   const titleCounts = new Map<string, number>()
   for (const workspace of workspaces) {
     byTitle.set(workspace.title, workspace)
@@ -138,9 +179,7 @@ export function mountWorkspaceBadges(
     if (row.title !== '') row.removeAttribute('title')
     const stale = titleEl.getAttribute('title')
     if (stale !== null && replaceAnchorPaths(stale, labels) !== stale) titleEl.removeAttribute('title')
-    const state = connecting?.has(target.alias) === true
-      ? 'connecting'
-      : connected?.has(target.alias) === true ? 'connected' : 'disconnected'
+    const state = badgeConnectionState(target, connected, connecting, runningWsl)
     if (existing !== null && existing.isConnected) {
       // Update the existing badge in place so a connect-state flip (spinner ⇄
       // cloud) is visible without remounting the whole row.

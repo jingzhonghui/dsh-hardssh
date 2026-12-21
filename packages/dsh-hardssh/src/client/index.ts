@@ -208,6 +208,7 @@ export function apply(ctx: ClientContext): void {
     let filesPathDispose: (() => void) | undefined
     let connectedAliases: ReadonlySet<string> = new Set<string>()
     let connectingAliases: ReadonlySet<string> = new Set<string>()
+    let runningWslDistros: ReadonlySet<string> = new Set<string>()
     // The shell's own workspace list (dsh-api-workspace-controller). It is the
     // only place that knows the shell workspace id (the row's `data-row-key`) and
     // the title the user just renamed natively.
@@ -252,14 +253,26 @@ export function apply(ctx: ClientContext): void {
         // fall back to the shell-service join for records created before the id
         // was persisted.
         const shellWorkspaces = shellWorkspaceItems(resolveShellService())
-        const byWorkspaceId = new Map<string, { alias: string; remoteRoot: string }>()
+        const byWorkspaceId = new Map<string, { alias: string; remoteRoot: string; providerId?: string; distro?: string }>()
         for (const record of workspaces) {
           if (typeof record.shellWorkspaceId === 'string' && record.shellWorkspaceId !== '') {
-            byWorkspaceId.set(record.shellWorkspaceId, { alias: record.alias, remoteRoot: record.remoteRoot })
+            byWorkspaceId.set(record.shellWorkspaceId, {
+              alias: record.alias,
+              remoteRoot: record.remoteRoot,
+              ...(record.providerId === undefined ? {} : { providerId: record.providerId }),
+              ...(record.distro === undefined ? {} : { distro: record.distro }),
+            })
           }
         }
         for (const [shellId, record] of joinShellWorkspaces(workspaces, shellWorkspaces)) {
-          if (!byWorkspaceId.has(shellId)) byWorkspaceId.set(shellId, { alias: record.alias, remoteRoot: record.remoteRoot })
+          if (!byWorkspaceId.has(shellId)) {
+            byWorkspaceId.set(shellId, {
+              alias: record.alias,
+              remoteRoot: record.remoteRoot,
+              ...(record.providerId === undefined ? {} : { providerId: record.providerId }),
+              ...(record.distro === undefined ? {} : { distro: record.distro }),
+            })
+          }
         }
         badgesDispose?.()
         badgesDispose = mountWorkspaceBadges(workspaces.map((workspace) => ({
@@ -268,7 +281,9 @@ export function apply(ctx: ClientContext): void {
           alias: workspace.alias,
           remoteRoot: workspace.remoteRoot,
           anchorPath: workspace.anchorPath,
-        })), connectedAliases, connectingAliases, byWorkspaceId)
+          ...(workspace.providerId === undefined ? {} : { providerId: workspace.providerId }),
+          ...(workspace.distro === undefined ? {} : { distro: workspace.distro }),
+        })), connectedAliases, connectingAliases, byWorkspaceId, runningWslDistros)
         // The native file panel's address (anchor) is rewritten to the remote
         // root by the same workspace state (P1/UX-1).
         filesPathDispose?.()
@@ -310,6 +325,16 @@ export function apply(ctx: ClientContext): void {
       } catch (error) {
         console.warn('[dsh-hardssh] connection-state poll failed:', error)
         connectedAliases = new Set<string>()
+      }
+      if (manager.getSnapshot().workspaces.some(workspace => workspace.providerId === 'wsl')) {
+        try {
+          runningWslDistros = new Set(await api.listRunningWslDistros())
+        } catch (error) {
+          console.warn('[dsh-hardssh] WSL state poll failed:', error)
+          runningWslDistros = new Set<string>()
+        }
+      } else {
+        runningWslDistros = new Set<string>()
       }
       refreshBadges()
     }

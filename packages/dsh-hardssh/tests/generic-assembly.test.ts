@@ -224,6 +224,43 @@ describe('GenericWorkspaceStore provider boundary', () => {
     expect(update).not.toHaveBeenCalled()
     expect(remove).not.toHaveBeenCalled()
   })
+
+  it('removes only managed records bound to the deleted DSH host workspace id', async () => {
+    const make = (id: string, providerId: string, shellWorkspaceId?: string): WorkspaceRecord => ({
+      schemaVersion: 1,
+      id,
+      title: id,
+      provider: providerId === 'ssh' || providerId === 'wsl'
+        ? { id: providerId, connectionRef: { id: 'target', alias: 'target' } }
+        : { id: providerId },
+      location: { kind: 'posix', root: '/srv/app' },
+      ...(shellWorkspaceId === undefined ? {} : { extensions: { shellWorkspaceId } }),
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:00.000Z',
+    })
+    const records = [
+      make('ssh-1', 'ssh', 'host-ws-1'),
+      make('wsl-1', 'wsl', 'host-ws-1'),
+      make('local-1', 'local', 'host-ws-1'),
+      make('ssh-other', 'ssh', 'host-ws-2'),
+      make('ssh-unbound', 'ssh'),
+    ]
+    const list = vi.fn(async () => records)
+    const remove = vi.fn(async () => true)
+    const store = new GenericWorkspaceStore({ list, remove } as unknown as WorkspaceCore, Promise.resolve(), 'C:\\anchors')
+
+    await expect(store.removeByShellWorkspaceId('host-ws-1')).resolves.toBe(true)
+    expect(remove.mock.calls.map(call => call[0]).sort()).toEqual(['ssh-1', 'wsl-1'])
+    remove.mockClear()
+
+    await expect(store.removeByShellWorkspaceId('host-ws-missing')).resolves.toBe(false)
+    await expect(store.removeByShellWorkspaceId('')).resolves.toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+    // Local records may share the extension but are never owned by this store.
+    list.mockResolvedValueOnce([records[2]!])
+    await expect(store.removeByShellWorkspaceId('host-ws-1')).resolves.toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+  })
 })
 
 /** Build a generic core over one ssh record + a fake engine (the shape the

@@ -192,6 +192,7 @@ async function startWorkspaceServer(options: {
   workspaces: GenericWorkspaceStore
   registerHostWorkspace?: (anchorPath: string, title: string) => Promise<void>
   unregisterHostWorkspace?: (anchorPath: string) => Promise<void>
+  wsl?: { running?: typeof import('../src/wsl/distro.ts').listRunningWslDistros }
 }): Promise<{ server: Server; port: number; engine: { exec: ReturnType<typeof vi.fn>; ls: ReturnType<typeof vi.fn> } }> {
   const engine = { exec: vi.fn(), ls: vi.fn() }
   const routes = makeWorkspaceRoutes({
@@ -200,6 +201,7 @@ async function startWorkspaceServer(options: {
     workspaces: options.workspaces,
     registerHostWorkspace: options.registerHostWorkspace,
     unregisterHostWorkspace: options.unregisterHostWorkspace,
+    ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
   })
   const server = createServer((req, res) => {
     const rawPath = new URL(req.url ?? '/', 'http://x').pathname
@@ -355,6 +357,54 @@ describe('A-04: host-workspace registration is transactional (compensation + rec
       expect(removed.status).toBe(404)
     } finally {
       await new Promise<void>((resolve) => { running.server.close(() => resolve()) })
+    }
+  })
+
+  it('answers 200 when the native-deletion sync already removed the record during unregistration', async () => {
+    const workspaces = await freshGenericStore()
+    const running = await startWorkspaceServer({
+      workspaces,
+      unregisterHostWorkspace: async (anchorPath) => {
+        // The host registry now emits its deletion event; the watcher mirrors
+        // it into the ledger before the route reaches workspaces.remove(id).
+        expect(anchorPath).toContain('ssh-workspaces')
+        await expect(workspaces.removeByShellWorkspaceId('host-ws-race')).resolves.toBe(true)
+      },
+    })
+    try {
+      const created = await sendTo(running.port, 'POST', WORKSPACE_API.sshWorkspaces, { title: 'native-delete', alias: 'host', remoteRoot: '/srv/app' })
+      expect(created.status).toBe(200)
+      const original = (JSON.parse(created.text) as { workspace: { id: string } }).workspace
+      await workspaces.rememberShellWorkspace(original.id, 'host-ws-race')
+      await expect(workspaces.removeByShellWorkspaceId('other-host-id')).resolves.toBe(false)
+      // Still present until the route's own unregistration step runs.
+      expect(await workspaces.get(original.id)).toBeDefined()
+
+      const removed = await sendTo(running.port, 'DELETE', `${WORKSPACE_API.sshWorkspaces}/item?id=${encodeURIComponent(original.id)}`)
+      expect(removed.status).toBe(200)
+      expect(JSON.parse(removed.text)).toEqual({ ok: true })
+      expect(await workspaces.get(original.id)).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => { running.server.close(() => resolve()) })
+    }
+  })
+
+  it('reports running WSL distributions for the sidebar badge and degrades to an empty set', async () => {
+    const workspaces = await freshGenericStore()
+    const running = vi.fn(async () => ({ ok: true, distros: [{ name: 'Ubuntu-22.04', isDefault: true }] }))
+    const server = await startWorkspaceServer({ workspaces, wsl: { running } })
+    try {
+      const alive = await sendTo(server.port, 'GET', WORKSPACE_API.wslRunning)
+      expect(alive.status).toBe(200)
+      expect(JSON.parse(alive.text)).toEqual({ running: ['Ubuntu-22.04'] })
+      expect(running).toHaveBeenCalledWith({})
+
+      running.mockResolvedValueOnce({ ok: false, distros: [], error: 'wsl.exe unavailable' })
+      const unavailable = await sendTo(server.port, 'GET', WORKSPACE_API.wslRunning)
+      expect(unavailable.status).toBe(200)
+      expect(JSON.parse(unavailable.text)).toEqual({ running: [], error: 'wsl.exe unavailable' })
+    } finally {
+      await new Promise<void>((resolve) => { server.server.close(() => resolve()) })
     }
   })
 

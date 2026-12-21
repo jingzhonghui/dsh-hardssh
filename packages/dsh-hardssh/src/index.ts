@@ -50,6 +50,7 @@ import { KnownHostsStore } from './ssh/known-hosts.ts'
 import { withSshConfig } from './ssh/ssh-config.ts'
 import { Vault } from './ssh/vault.ts'
 import { mountWorkspaceCore, genericLedgerPath, type WorkspaceCore } from './runtime/workspace-core.ts'
+import { watchHostWorkspaceDeletions } from './runtime/host-workspace-sync.ts'
 import { mountHardsshHealth, watchHardsshOptionalServices } from './runtime/health.ts'
 import { inspectGenericLedger, migrateLegacySshLedger, recoverGenericLedger, type WorkspaceMigrationReport } from './runtime/workspace-migration.ts'
 import type { SshWorkspaceRecord } from './protocol.ts'
@@ -708,6 +709,12 @@ export function apply(ctx: Context, config?: Config): void {
     if (await resolveHostWorkspace(registry, anchorPath) === undefined) return
     throw new Error(`host workspace registry refused to delete '${existing.id}'`)
   }
+
+  // Deleting a remote workspace through DSH's own sidebar/Workspace controller
+  // removes only the host registration. Mirror that deletion into the ledger
+  // immediately; otherwise the stored binding survives and the next startup
+  // reconciliation recreates the workspace the user just deleted.
+  ctx.effect(() => watchHostWorkspaceDeletions(ctx, workspaces), 'dsh-hardssh: host workspace deletion sync')
 
   const routes = makeRoutes({
     // Read-only host surface: the union of the stored hosts and the LIVE

@@ -20,7 +20,7 @@ import { isLoopbackRequest, queryParam, readJsonBody as readJsonBodyShared, writ
 import type { WorkspaceStoreView } from './backend.ts'
 import { BackendError, backendErrorStatus, sortWorkspaceEntries } from './backend.ts'
 import { WORKSPACE_API } from './protocol.ts'
-import { listWslDistros, validateWslUser } from './wsl/distro.ts'
+import { listRunningWslDistros, listWslDistros, validateWslUser, type WslDistroListing } from './wsl/distro.ts'
 import { WslEngine } from './wsl/engine.ts'
 
 /** Cap on JSON request bodies (file writes carry content). */
@@ -154,7 +154,7 @@ export interface WorkspaceRoutesDeps {
   /** Drop the host workspace registration for an anchor dir. */
   unregisterHostWorkspace?: (anchorPath: string) => Promise<void>
   /** Optional test seam for native WSL routes. */
-  wsl?: { wslExe?: string; list?: typeof listWslDistros }
+  wsl?: { wslExe?: string; list?: typeof listWslDistros; running?: typeof listRunningWslDistros }
 }
 
 /**
@@ -340,8 +340,14 @@ export function makeRoutes(deps: WorkspaceRoutesDeps): WebRoute[] {
         try {
           const removed = await workspaces.remove(id)
           if (!removed) {
-            writeJson(res, 404, { error: `workspace '${id}' not found` })
-            return
+            // The host-deletion sync may already have mirrored this same
+            // deletion into the ledger between unregistration and here. Only
+            // an id that is STILL present is a refusal to delete.
+            const remaining = await workspaces.get(id)
+            if (remaining !== undefined) {
+              writeJson(res, 404, { error: `workspace '${id}' not found` })
+              return
+            }
           }
         } catch (error) {
           writeRouteError(res, error, 500)
@@ -525,6 +531,43 @@ export function makeRoutes(deps: WorkspaceRoutesDeps): WebRoute[] {
     },
   }
 
+  /**
+   * Running WSL distributions, for the sidebar badge tint. A WSL workspace has
+   * no SSH pool entry, so the client cannot use the SSH connection list. The
+   * answer is a short-lived, read-only management query: a failed query is an
+   * empty set (badge stays gray), never a failed sidebar refresh.
+   */
+  let runningCache: { at: number; key: string; value: Promise<WslDistroListing> } | undefined
+  const wslRunningRoute: WebRoute = {
+    kind: 'exact',
+    path: WORKSPACE_API.wslRunning,
+    handler: async (req, res) => {
+      if (!guard(req, res, 'GET')) return
+      try {
+        let listing: WslDistroListing
+        if (deps.wsl?.running !== undefined) {
+          listing = await deps.wsl.running(deps.wsl.wslExe === undefined ? {} : { wslExe: deps.wsl.wslExe })
+        } else if (process.platform !== 'win32') {
+          listing = { ok: true, distros: [] }
+        } else {
+          const key = deps.wsl?.wslExe ?? ''
+          const now = Date.now()
+          if (runningCache === undefined || runningCache.key !== key || now - runningCache.at > 5_000) {
+            const value = listRunningWslDistros(deps.wsl?.wslExe === undefined ? {} : { wslExe: deps.wsl.wslExe })
+              .catch((error: unknown) => ({ ok: false, distros: [], error: error instanceof Error ? error.message : String(error) }))
+            runningCache = { at: now, key, value }
+          }
+          listing = await runningCache.value
+        }
+        writeJson(res, 200, listing.ok
+          ? { running: listing.distros.map(entry => entry.name) }
+          : { running: [], error: listing.error })
+      } catch (error) {
+        writeJson(res, 200, { running: [], error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }
+
   /** Browse a directory inside one WSL distribution for the picker. */
   const wslDirRoute: WebRoute = {
     kind: 'exact',
@@ -582,5 +625,5 @@ export function makeRoutes(deps: WorkspaceRoutesDeps): WebRoute[] {
     },
   }
 
-  return [hostsRoute, wsRoute, itemRoute, dirRoute, reconcileRoute, wslDistrosRoute, wslWsRoute, wslDirRoute]
+  return [hostsRoute, wsRoute, itemRoute, dirRoute, reconcileRoute, wslDistrosRoute, wslWsRoute, wslRunningRoute, wslDirRoute]
 }

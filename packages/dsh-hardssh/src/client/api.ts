@@ -80,6 +80,13 @@ export class WorkspaceApi {
     return await readJson(response)
   }
 
+  /** List WSL distributions that are currently running (badge tint). */
+  async listRunningWslDistros(): Promise<string[]> {
+    const response = await fetch(WORKSPACE_API.wslRunning)
+    const body = await readJson<{ running?: string[] }>(response)
+    return Array.isArray(body.running) ? body.running : []
+  }
+
   /** Create one native WSL-bound workspace. */
   async createWslWorkspace(input: { title?: string; distro: string; remoteRoot: string; user?: string }): Promise<SshWorkspaceRecord> {
     const response = await fetch(WORKSPACE_API.wslWorkspaces, {

@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { replaceAnchorPaths } from '../../src/client/anchor-display.ts'
+import { badgeConnectionState } from '../../src/client/workspace-badges.ts'
 
 const ANCHOR = 'C:\\Users\\Kether\\.dsh\\ssh-workspaces\\7821e2ce'
 const LABEL = '/yutiancheng/2026/regvelo（regvelo）'
@@ -53,5 +54,28 @@ describe('replaceAnchorPaths', () => {
   it('ignores an empty anchor entry', () => {
     const map = new Map([['', 'should-not-apply']])
     expect(replaceAnchorPaths('anything', map)).toBe('anything')
+  })
+})
+
+describe('badgeConnectionState', () => {
+  const ssh = { alias: 'work-73', remoteRoot: '/home/jzh/app', providerId: 'ssh' as const }
+  const wsl = { alias: 'Ubuntu-22.04', remoteRoot: '/home/jzh/app', providerId: 'wsl' as const, distro: 'Ubuntu-22.04' }
+
+  it('lights a WSL workspace while its distribution is running, independent of the SSH pool', () => {
+    // Regression: WSL badges were tinted from the SSH pool only, which never
+    // contains a distribution name, so a running WSL workspace stayed gray.
+    expect(badgeConnectionState(wsl, new Set(), new Set(), new Set(['Ubuntu-22.04']))).toBe('connected')
+    expect(badgeConnectionState(wsl, new Set(), new Set(), new Set())).toBe('disconnected')
+    // An SSH host that happens to share the distro name must not light WSL via the SSH pool.
+    expect(badgeConnectionState(wsl, new Set(['Ubuntu-22.04']), new Set(), new Set())).toBe('disconnected')
+    // WSL has no SSH connecting probe; a same-named connecting alias is irrelevant.
+    expect(badgeConnectionState(wsl, new Set(), new Set(['Ubuntu-22.04']), new Set())).toBe('disconnected')
+  })
+
+  it('keeps SSH states driven by the SSH pool and connecting probes', () => {
+    expect(badgeConnectionState(ssh, new Set(['work-73']), new Set(), new Set())).toBe('connected')
+    expect(badgeConnectionState(ssh, new Set(['work-73']), new Set(['work-73']), new Set())).toBe('connecting')
+    expect(badgeConnectionState(ssh, new Set(), new Set(), new Set(['work-73']))).toBe('disconnected')
+    expect(badgeConnectionState(ssh)).toBe('disconnected')
   })
 })

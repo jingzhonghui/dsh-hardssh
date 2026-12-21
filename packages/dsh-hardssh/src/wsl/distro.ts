@@ -45,7 +45,7 @@ export interface WslDistroListing {
  * read-only and cached by callers only briefly; errors return a typed result
  * so the UI can report "WSL is not installed" instead of failing plugin load.
  */
-export function listWslDistros(options: { wslExe?: string; timeoutMs?: number } = {}): Promise<WslDistroListing> {
+function listWslDistrosWithArgs(args: readonly string[], options: { wslExe?: string; timeoutMs?: number } = {}): Promise<WslDistroListing> {
   return new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
@@ -58,7 +58,7 @@ export function listWslDistros(options: { wslExe?: string; timeoutMs?: number } 
       resolve(value)
     }
     try {
-      child = spawn(options.wslExe ?? defaultWslExe(), ['--list', '--quiet'], {
+      child = spawn(options.wslExe ?? defaultWslExe(), [...args], {
         env: wslHostEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -96,6 +96,20 @@ export function listWslDistros(options: { wslExe?: string; timeoutMs?: number } 
       finish({ ok: false, distros: [], error: detail })
     })
   })
+}
+
+/** Enumerate installed distributions without starting one. */
+export function listWslDistros(options: { wslExe?: string; timeoutMs?: number } = {}): Promise<WslDistroListing> {
+  return listWslDistrosWithArgs(['--list', '--quiet'], options)
+}
+
+/**
+ * Enumerate only the distributions that are currently running (`--running`).
+ * Used by the workspace badge to tint a WSL row when its distribution is live;
+ * this is a read-only management query (does not start or wake a distribution).
+ */
+export function listRunningWslDistros(options: { wslExe?: string; timeoutMs?: number } = {}): Promise<WslDistroListing> {
+  return listWslDistrosWithArgs(['--list', '--running', '--quiet'], options)
 }
 
 /** Validate the user-provided distribution identifier before passing it as argv. */
