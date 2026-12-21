@@ -80,10 +80,14 @@ export function makeAnchorWorkspaceResolver<T extends { anchorPath: string }>(
 
 /** Alias-only compatibility face used by the connection gate. */
 export function makeAnchorAliasResolver(
-  workspaces: () => ReadonlyArray<{ alias: string; anchorPath: string }>,
+  workspaces: () => ReadonlyArray<{ alias: string; anchorPath: string; providerId?: string }>,
 ): (cwd: string | undefined) => string | undefined {
   const resolve = makeAnchorWorkspaceResolver(workspaces)
-  return (cwd) => resolve(cwd)?.alias
+  return (cwd) => {
+    const owner = resolve(cwd)
+    // Native WSL workspaces need no SSH handshake/password dialog.
+    return owner === undefined || owner.providerId === 'wsl' ? undefined : owner.alias
+  }
 }
 
 /**

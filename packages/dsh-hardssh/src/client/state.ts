@@ -24,6 +24,9 @@ function sameLedger(a: SshWorkspaceRecord[], b: SshWorkspaceRecord[]): boolean {
       || left.title !== right.title
       || left.alias !== right.alias
       || left.remoteRoot !== right.remoteRoot
+      || left.providerId !== right.providerId
+      || left.distro !== right.distro
+      || left.wslUser !== right.wslUser
       || left.anchorPath !== right.anchorPath
       || left.shellWorkspaceId !== right.shellWorkspaceId
     ) {

@@ -38,7 +38,9 @@ export function createSessionSshTargetSource(
   const getSnapshot = (): SessionSshTarget | null => {
     const sessionId = sessions.currentSessionId()
     const cwd = sessionId === undefined ? undefined : sessions.sessionCwd(sessionId)
-    const workspace = workspaceForCwd(cwd)
+    const candidate = workspaceForCwd(cwd)
+    // The right-sidebar SSH operation console never targets a native WSL workspace.
+    const workspace = candidate?.providerId === 'wsl' ? undefined : candidate
     const key = workspace === undefined || sessionId === undefined
       ? `local\u0000${sessionId ?? ''}\u0000${cwd ?? ''}`
       : `ssh\u0000${sessionId}\u0000${workspace.id}\u0000${workspace.alias}\u0000${workspace.remoteRoot}`

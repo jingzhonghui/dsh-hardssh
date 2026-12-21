@@ -73,4 +73,27 @@ export class WorkspaceApi {
     const body = await readJson<{ path: string; entries: RemoteDirEntry[] }>(response)
     return body
   }
+
+  /** List installed WSL distributions. */
+  async listWslDistros(): Promise<{ supported: boolean; available: boolean; distros: string[]; error?: string }> {
+    const response = await fetch(WORKSPACE_API.wslDistros)
+    return await readJson(response)
+  }
+
+  /** Create one native WSL-bound workspace. */
+  async createWslWorkspace(input: { title?: string; distro: string; remoteRoot: string; user?: string }): Promise<SshWorkspaceRecord> {
+    const response = await fetch(WORKSPACE_API.wslWorkspaces, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    const body = await readJson<{ workspace: SshWorkspaceRecord }>(response)
+    return body.workspace
+  }
+
+  /** Browse a directory inside one WSL distribution. */
+  async listWslDir(distro: string, path?: string, user?: string): Promise<{ path: string; entries: RemoteDirEntry[] }> {
+    const response = await fetch(WORKSPACE_API.wslWorkspaceDir + buildQuery({ distro, path, user }))
+    return await readJson(response)
+  }
 }

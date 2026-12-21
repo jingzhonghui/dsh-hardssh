@@ -78,7 +78,7 @@ export async function migrateLegacySessionMemory(api: WorkspaceApi): Promise<num
 
   // Existing workspace records (so a re-run never duplicates).
   const existing = await api.listWorkspaces()
-  const existingKey = new Set(existing.map((record) => `${record.alias}|${record.remoteRoot}`))
+  const existingKey = new Set(existing.filter(record => record.providerId !== 'wsl').map((record) => `${record.alias}|${record.remoteRoot}`))
   let created = 0
 
   for (const target of targets) {

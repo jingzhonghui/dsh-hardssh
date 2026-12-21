@@ -53,10 +53,14 @@ export interface DirectoryFlowInjected {
    *  dialogs. Resolves true when the alias is connected (or the user
    *  cancelled the prompts). Used to retry browsing. */
   ensureConnected: (alias: string) => Promise<boolean>
+  /** Native WSL host API (optional for older hosts/tests). */
+  listWslDistros?: () => Promise<{ supported: boolean; available: boolean; distros: string[]; error?: string }>
+  createWslWorkspace?: (input: { title?: string; distro: string; remoteRoot: string; user?: string }) => Promise<SshWorkspaceRecord>
+  listWslDir?: (distro: string, path?: string, user?: string) => Promise<{ path: string; entries: Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }> }>
 }
 
 /** The two entry choices after "Add workspace…". */
-type Choice = 'menu' | 'ssh' | 'browsing' | 'picking-local'
+type Choice = 'menu' | 'ssh' | 'browsing' | 'picking-local' | 'wsl'
 
 /** A resolved anchor rect for the dropdown. */
 interface AnchorRect {
@@ -148,6 +152,13 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
   const [addingHost, setAddingHost] = useState(false)
   const [newHost, setNewHost] = useState({ alias: '', host: '', port: '22', user: '', password: '' })
   const [savingHost, setSavingHost] = useState(false)
+  // Native WSL branch: distribution + Linux path picker, independent of SSH.
+  const [wslDistros, setWslDistros] = useState<string[]>([])
+  const [wslDistro, setWslDistro] = useState('')
+  const [wslUser, setWslUser] = useState('')
+  const [wslPath, setWslPath] = useState('')
+  const [wslTitle, setWslTitle] = useState('')
+  const [wslEntries, setWslEntries] = useState<Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }>>([])
   const openRef = useRef(open)
   openRef.current = open
   const localPickRequestSequence = useRef(0)
@@ -171,6 +182,12 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     setError(null)
     setAddingHost(false)
     setNewHost({ alias: '', host: '', port: '22', user: '', password: '' })
+    setWslDistros([])
+    setWslDistro('')
+    setWslUser('')
+    setWslPath('')
+    setWslTitle('')
+    setWslEntries([])
     setAnchorRect()
     // Lazy-load the host list for the SSH branch. A later refresh (for
     // example after adding a host) supersedes this request.
@@ -198,6 +215,79 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
       createHostRequestSequence.current += 1
     }
   }, [open])
+
+  /** Switch to the WSL branch and enumerate distributions. */
+  const openWsl = (): void => {
+    setChoice('wsl')
+    setError(null)
+    if (props.listWslDistros === undefined || props.createWslWorkspace === undefined) {
+      setError(tt('wsl.unsupported'))
+      return
+    }
+    setLoading(true)
+    setWslDistros([])
+    setWslEntries([])
+    void Promise.resolve().then(() => props.listWslDistros?.()).then((listing) => {
+      if (!openRef.current || listing === undefined) return
+      setLoading(false)
+      if (!listing.supported || !listing.available) {
+        setError(listing.error ?? tt('wsl.unsupported'))
+        return
+      }
+      if (listing.distros.length === 0) {
+        setError(tt('wsl.noDistro'))
+        return
+      }
+      setWslDistros(listing.distros)
+      const first = listing.distros[0]!
+      setWslDistro(first)
+      void browseWsl(first, '')
+    }).catch((reason: unknown) => {
+      if (!openRef.current) return
+      setLoading(false)
+      setError(reason instanceof Error ? reason.message : String(reason))
+    })
+  }
+
+  /** List one Linux directory through the native WSL engine. */
+  const browseWsl = async (distro: string, path: string): Promise<void> => {
+    if (props.listWslDir === undefined) return
+    setLoading(true)
+    setError(null)
+    try {
+      const listed = await props.listWslDir(distro, path === '' ? undefined : path, wslUser.trim() === '' ? undefined : wslUser.trim())
+      if (!openRef.current) return
+      setWslPath(listed.path)
+      setWslEntries(listed.entries)
+    } catch (reason: unknown) {
+      if (openRef.current) setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      if (openRef.current) setLoading(false)
+    }
+  }
+
+  /** Create the native WSL workspace and adopt its managed local anchor. */
+  const createWsl = async (): Promise<void> => {
+    if (props.createWslWorkspace === undefined) return
+    if (wslDistro === '') { setError(tt('wsl.needDistro')); return }
+    const root = wslPath.trim()
+    if (root === '' || !root.startsWith('/') || root.includes('\\')) { setError(tt('wsl.needPath')); return }
+    setCreating(true)
+    setError(null)
+    try {
+      const record = await props.createWslWorkspace({
+        ...(wslTitle.trim() === '' ? {} : { title: wslTitle.trim() }),
+        distro: wslDistro,
+        remoteRoot: root,
+        ...(wslUser.trim() === '' ? {} : { user: wslUser.trim() }),
+      })
+      if (openRef.current) outcome.current.onPicked(record.anchorPath)
+    } catch (reason: unknown) {
+      if (openRef.current) setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      if (openRef.current) setCreating(false)
+    }
+  }
 
   /** Locate the trigger element that just opened the flow and anchor the menu
    *  directly under it. Priority: the focused element (the button the operator
@@ -456,6 +546,16 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
               <span className={css.menuItemIcon}><CloudIcon size={14} /></span>
               <span>{tt('flow.ssh')}</span>
             </button>
+            <button
+              type="button"
+              className={css.menuItem}
+              role="menuitem"
+              disabled={busy}
+              onClick={openWsl}
+            >
+              <span className={css.menuItemIcon}><ComputerIcon size={14} /></span>
+              <span>{tt('flow.wsl')}</span>
+            </button>
             <div className={css.menuDivider} />
             <button
               type="button"
@@ -605,6 +705,65 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
               <button type="button" className={css.button} disabled={loading} onClick={() => setChoice('ssh')}>{tt('create.cancel')}</button>
               <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={loading} onClick={() => setChoice('ssh')}>
                 {tt('flow.useThisDir')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {choice === 'wsl' && (
+          <div className={css.dialogGrid}>
+            {loading && wslDistros.length === 0 && <div className={css.dialogInfo} style={{ gridColumn: '1 / -1' }}>{tt('create.connecting')}</div>}
+            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
+              <span>{tt('wsl.distro')}</span>
+              <select
+                value={wslDistro}
+                disabled={loading || creating || wslDistros.length === 0}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setWslDistro(next)
+                  setWslPath('')
+                  setWslEntries([])
+                  void browseWsl(next, '')
+                }}
+              >
+                {wslDistros.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
+              <span>{tt('wsl.user')}</span>
+              <input value={wslUser} onChange={(event) => setWslUser(event.target.value)} placeholder={tt('wsl.userPlaceholder')} spellCheck={false} />
+            </label>
+            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
+              <span>{tt('wsl.path')}</span>
+              <input value={wslPath} onChange={(event) => setWslPath(event.target.value)} placeholder={tt('wsl.pathPlaceholder')} spellCheck={false} />
+            </label>
+            <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button type="button" className={css.button} disabled={loading || creating || wslDistro === ''} onClick={() => void browseWsl(wslDistro, '')}>{tt('wsl.home')}</button>
+              <button type="button" className={css.button} disabled={loading || creating || wslPath === '/' || wslDistro === ''} onClick={() => void browseWsl(wslDistro, wslPath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/')}>{tt('create.up')}</button>
+              <button type="button" className={css.button} disabled={loading || creating || wslDistro === ''} onClick={() => void browseWsl(wslDistro, wslPath)}>{tt('create.browse')}</button>
+            </div>
+            <div style={{ gridColumn: '1 / -1', maxHeight: 140, overflow: 'auto', border: '1px solid var(--aion-border, rgba(128,128,128,0.25))', borderRadius: 8, padding: 4 }}>
+              {wslEntries.filter(entry => entry.type === 'dir').slice(0, 100).map((entry) => (
+                <button
+                  key={entry.name}
+                  type="button"
+                  className={css.hostRow}
+                  disabled={loading || creating}
+                  style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 6, alignItems: 'center', border: 'none', background: 'transparent', cursor: loading ? 'default' : 'pointer', padding: '3px 6px' }}
+                  onClick={() => void browseWsl(wslDistro, `${wslPath.replace(/\/+$/, '')}/${entry.name}`)}
+                >
+                  <span>{entry.name}</span>
+                </button>
+              ))}
+            </div>
+            <label className={css.field} style={{ gridColumn: '1 / -1' }}>
+              <span>{tt('create.titleLabel')}</span>
+              <input value={wslTitle} onChange={(event) => setWslTitle(event.target.value)} placeholder={tt('create.titlePlaceholder')} spellCheck={false} />
+            </label>
+            <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
+              <button type="button" className={css.button} disabled={busy || creating} onClick={() => setChoice('menu')}>{tt('create.cancel')}</button>
+              <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={busy || creating || loading || wslDistro === ''} onClick={() => void createWsl()}>
+                {creating ? tt('create.connecting') : tt('create.submit')}
               </button>
             </div>
           </div>

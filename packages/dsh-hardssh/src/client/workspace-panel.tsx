@@ -175,13 +175,41 @@ export function WorkspaceManagerPanel({ manager, sshApi }: WorkspaceManagerPanel
 
       {hosts === null && <div className={css.dialogInfo}>{tt('panel.loading')}</div>}
 
+      {workspaces.filter(workspace => workspace.providerId === 'wsl').length > 0 && (
+        <div className={css.managerPanelGroup}>
+          <div className={css.managerGroupHeader} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px' }}>
+            <ComputerIcon size={13} />
+            <span style={{ fontWeight: 500, fontSize: 13, flex: 1 }}>WSL</span>
+          </div>
+          {workspaces.filter(workspace => workspace.providerId === 'wsl').map((workspace) => (
+            <div key={workspace.id} className={css.hostRow} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px' }}>
+              <span className={css.hostAlias} style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+                {workspace.title}
+              </span>
+              <span className={css.hostMeta} style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 220 }}>
+                {workspace.distro ?? workspace.alias}:{workspace.remoteRoot}
+              </span>
+              <button
+                type="button"
+                className={`${css.button} ${css.danger}`}
+                style={{ flex: 'none', padding: '2px 8px', fontSize: 12 }}
+                disabled={deleting === workspace.id}
+                onClick={() => { if (deleting === null) remove(workspace.id) }}
+              >
+                {deleting === workspace.id ? '…' : tt('manager.delete')}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {workspaces.length === 0 && hosts !== null && hosts.length === 0 && (
         <div className={css.dialogHint}>{tt('manager.empty')}</div>
       )}
 
       {/* Server rows (edit + delete) with their workspaces underneath. */}
       {hosts !== null && hosts.map((host) => {
-        const hostWorkspaces = workspaces.filter(workspace => workspace.alias === host.alias)
+        const hostWorkspaces = workspaces.filter(workspace => workspace.providerId !== 'wsl' && workspace.alias === host.alias)
         const inUse = hostWorkspaces.length > 0
         const connectionState = connectedAliases === null
           ? 'unknown'

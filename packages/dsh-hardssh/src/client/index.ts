@@ -166,6 +166,9 @@ export function apply(ctx: ClientContext): void {
         return await picker.pickDirectory()
       },
       createSshWorkspace: (input: { title: string; alias: string; remoteRoot: string }) => api.createWorkspace(input),
+      createWslWorkspace: (input: { title?: string; distro: string; remoteRoot: string; user?: string }) => api.createWslWorkspace(input),
+      listWslDistros: () => api.listWslDistros(),
+      listWslDir: (distro: string, path?: string, user?: string) => api.listWslDir(distro, path, user),
       listHosts: () => sshApi.listHosts(),
       createHost: (input: {
         alias: string
