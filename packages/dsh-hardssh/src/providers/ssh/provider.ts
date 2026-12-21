@@ -32,6 +32,7 @@ import type {
   WorkspaceSearchService,
 } from '../../base/capability.ts'
 import type { SshEngine } from '../../ssh/engine.ts'
+import type { PosixRemoteEngine } from '../../remote/posix-engine.ts'
 import type { WorkspaceState } from '../../protocol.ts'
 import { SshFileSystem } from '../../remote/remote-fs.ts'
 import { SshSubprocessRuntime } from '../../remote/remote-subprocess.ts'
@@ -152,7 +153,7 @@ export function joinRemoteRoot(root: string, path: string): string {
  * and does not depend on the host having GNU `realpath -m`/`base64 -w0`.
  */
 async function canonicalRemotePath(
-  engine: SshEngine,
+  engine: PosixRemoteEngine,
   alias: string,
   root: string,
   path: string,
@@ -175,7 +176,7 @@ export class SshWorkspaceSearch implements WorkspaceSearchService {
   private readonly service: RemoteSearchService
 
   constructor(
-    private readonly engine: SshEngine,
+    private readonly engine: PosixRemoteEngine,
     private readonly alias: string,
     private readonly remoteRoot: string,
   ) {

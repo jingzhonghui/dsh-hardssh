@@ -33,7 +33,7 @@ import { posix } from 'node:path'
 import { PassThrough, type Duplex } from 'node:stream'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessOutputReader, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import { RemoteSearchService } from '../remote-search.ts'
 import { includeMatches } from './glob-match.ts'
 import { SshOutputCollector } from './output.ts'
@@ -191,7 +191,7 @@ function toMatchRecord(line: string): string | undefined {
 
 /** Dependencies the bridge cannot own itself. */
 export interface SearchBridgeDeps {
-  engine: SshEngine
+  engine: PosixRemoteEngine
   /** The bound workspace's state (alias + remote root). */
   getState: () => WorkspaceState
   /** Spill directory for the emulated streams (the connection's own). */

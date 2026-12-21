@@ -75,7 +75,15 @@ const PROBE_MAX_VALUE_CHARS = 512
  */
 export function capabilityProbeCommand(): string {
   const value = (key: string, expression: string): string => `printf '${key}\\t%s\\n' "${expression}"`
-  const flag = (key: string, test: string): string => value(key, `(${test}) >/dev/null 2>&1 && printf yes || printf no`)
+  // `value` emits the expression inside double quotes, so the flag probe must
+  // be a command substitution. Without the `$(...)` every flag reported the
+  // literal text "(...) && printf yes || printf no", which compared false and
+  // made every GNU template look unavailable.
+  const flag = (key: string, test: string): string => value(key, `$( (${test}) >/dev/null 2>&1 && printf yes || printf no )`)
+  // The marker is a shell comment, so every probe statement must live on its
+  // OWN line. Joining the statements with '; ' after the marker made bash treat
+  // the whole report as one comment, producing an empty report and turning
+  // every real host into `unknownCapabilities()`.
   return [
     CAPABILITY_PROBE_MARKER,
     value('uname', '$(uname -s 2>/dev/null | head -n 1 | head -c 100)'),
@@ -93,7 +101,7 @@ export function capabilityProbeCommand(): string {
     flag('grep.null', 'grep -Z -F --version'),
     flag('grep.exclude-dir', 'grep --exclude-dir=node_modules -F --version'),
     value('mktemp.path', '$(command -v mktemp 2>/dev/null | head -c 200)'),
-  ].join('; ')
+  ].join('\n')
 }
 
 /** Parse the `key\tvalue` report into a first-wins map. */

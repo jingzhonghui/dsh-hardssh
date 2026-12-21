@@ -20,6 +20,8 @@ import { isLoopbackRequest, queryParam, readJsonBody as readJsonBodyShared, writ
 import type { WorkspaceStoreView } from './backend.ts'
 import { BackendError, backendErrorStatus, sortWorkspaceEntries } from './backend.ts'
 import { WORKSPACE_API } from './protocol.ts'
+import { listWslDistros, validateWslUser } from './wsl/distro.ts'
+import { WslEngine } from './wsl/engine.ts'
 
 /** Cap on JSON request bodies (file writes carry content). */
 const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
@@ -151,6 +153,8 @@ export interface WorkspaceRoutesDeps {
   rememberShellWorkspace?: (id: string, shellWorkspaceId: string) => Promise<void>
   /** Drop the host workspace registration for an anchor dir. */
   unregisterHostWorkspace?: (anchorPath: string) => Promise<void>
+  /** Optional test seam for native WSL routes. */
+  wsl?: { wslExe?: string; list?: typeof listWslDistros }
 }
 
 /**
@@ -424,5 +428,159 @@ export function makeRoutes(deps: WorkspaceRoutesDeps): WebRoute[] {
     },
   }
 
-  return [hostsRoute, wsRoute, itemRoute, dirRoute, reconcileRoute]
+  /** Enumerate installed WSL distributions for the workspace picker. */
+  const wslDistrosRoute: WebRoute = {
+    kind: 'exact',
+    path: WORKSPACE_API.wslDistros,
+    handler: async (req, res) => {
+      if (!guard(req, res, 'GET')) return
+      try {
+        const listing = await (deps.wsl?.list ?? listWslDistros)(deps.wsl?.wslExe === undefined ? {} : { wslExe: deps.wsl.wslExe })
+        if (!listing.ok) {
+          writeJson(res, 200, { supported: process.platform === 'win32', available: false, distros: [], error: listing.error })
+          return
+        }
+        writeJson(res, 200, { supported: process.platform === 'win32', available: true, distros: listing.distros.map(entry => entry.name) })
+      } catch (error) {
+        writeRouteError(res, error, 502)
+      }
+    },
+  }
+
+  /** Create one native WSL-bound workspace (no sshd, no SSH host record). */
+  const wslWsRoute: WebRoute = {
+    kind: 'exact',
+    path: WORKSPACE_API.wslWorkspaces,
+    handler: async (req, res) => {
+      if (!isLoopbackRequest(req)) {
+        writeJson(res, 403, { error: 'forbidden: loopback-only' })
+        return
+      }
+      if (req.method !== 'POST') {
+        writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+        return
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(req)
+      } catch (error) {
+        writeRouteError(res, error, 500)
+        return
+      }
+      const distro = typeof body.distro === 'string' ? body.distro.trim() : ''
+      const remoteRoot = typeof body.remoteRoot === 'string' ? body.remoteRoot.trim() : ''
+      const title = typeof body.title === 'string' ? body.title.trim() : ''
+      if (distro === '' || remoteRoot === '') {
+        writeJson(res, 400, { error: 'distro and remoteRoot are required' })
+        return
+      }
+      if (remoteRoot.includes('\0') || remoteRoot.includes('\\') || !remoteRoot.startsWith('/')) {
+        writeJson(res, 400, { error: `remoteRoot must be an absolute Linux path (got '${remoteRoot}')` })
+        return
+      }
+      let user: string | undefined
+      try {
+        user = validateWslUser(body.user === undefined ? undefined : String(body.user))
+      } catch (error) {
+        writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      try {
+        const listing = await (deps.wsl?.list ?? listWslDistros)(deps.wsl?.wslExe === undefined ? {} : { wslExe: deps.wsl.wslExe })
+        if (!listing.ok) {
+          writeJson(res, 502, { error: listing.error ?? 'WSL is unavailable', code: 'WSL_UNAVAILABLE' })
+          return
+        }
+        if (!listing.distros.some(entry => entry.name === distro)) {
+          writeJson(res, 404, { error: `WSL distribution '${distro}' was not found`, code: 'WSL_DISTRO_NOT_FOUND' })
+          return
+        }
+        const record = await workspaces.createWsl({
+          ...(title === '' ? {} : { title }),
+          distro,
+          remoteRoot,
+          ...(user === undefined ? {} : { user }),
+        })
+        if (deps.registerHostWorkspace !== undefined) {
+          try {
+            const shellWorkspaceId = await deps.registerHostWorkspace(record.anchorPath, record.title)
+            if (shellWorkspaceId !== undefined) await deps.rememberShellWorkspace?.(record.id, shellWorkspaceId)
+          } catch (error) {
+            const registration = error instanceof Error ? error.message : String(error)
+            try { await workspaces.remove(record.id) } catch (rollbackError) {
+              writeJson(res, 500, {
+                error: `host workspace registration failed for '${record.title}' (${registration}); rollback also failed (${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)})`,
+                code: 'HOST_REGISTRATION_ROLLBACK_FAILED',
+              })
+              return
+            }
+            writeJson(res, 502, { error: `host workspace registration failed for '${record.title}': ${registration}`, code: 'HOST_REGISTRATION_FAILED' })
+            return
+          }
+        }
+        writeJson(res, 200, { workspace: record })
+      } catch (error) {
+        writeRouteError(res, error, 502)
+      }
+    },
+  }
+
+  /** Browse a directory inside one WSL distribution for the picker. */
+  const wslDirRoute: WebRoute = {
+    kind: 'exact',
+    path: WORKSPACE_API.wslWorkspaceDir,
+    handler: async (req, res) => {
+      if (!guard(req, res, 'GET')) return
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const distro = queryParam(url, 'distro')
+      let user: string | undefined
+      try {
+        user = validateWslUser(queryParam(url, 'user'))
+      } catch (error) {
+        writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      let requestedPath = queryParam(url, 'path')
+      if (distro === undefined || distro === '') {
+        writeJson(res, 400, { error: 'distro query parameter is required' })
+        return
+      }
+      let engine: WslEngine | undefined
+      try {
+        const listing = await (deps.wsl?.list ?? listWslDistros)(deps.wsl?.wslExe === undefined ? {} : { wslExe: deps.wsl.wslExe })
+        if (!listing.ok) {
+          writeJson(res, 502, { error: listing.error ?? 'WSL is unavailable', code: 'WSL_UNAVAILABLE' })
+          return
+        }
+        if (!listing.distros.some(entry => entry.name === distro)) {
+          writeJson(res, 404, { error: `WSL distribution '${distro}' was not found`, code: 'WSL_DISTRO_NOT_FOUND' })
+          return
+        }
+        engine = new WslEngine(distro, { ...(user === undefined ? {} : { user }) })
+        if (requestedPath === undefined || requestedPath === '') {
+          const home = await engine.exec(distro, 'printf %s "$HOME"', { timeoutMs: 10_000 })
+          if (!home.success || home.stdout.trim() === '') {
+            writeJson(res, 502, { error: `could not resolve WSL home: ${home.stderr.trim() || 'empty $HOME'}` })
+            return
+          }
+          requestedPath = home.stdout.trim()
+        }
+        if (requestedPath.includes('\0') || requestedPath.includes('\\') || !requestedPath.startsWith('/')) {
+          writeJson(res, 400, { error: `path must be an absolute POSIX path (got '${requestedPath}')` })
+          return
+        }
+        const abs = posix.normalize(requestedPath)
+        const entries = sortWorkspaceEntries(
+          (await engine.ls(distro, abs)).map(entry => ({ name: entry.name, type: entry.type, size: entry.size, mtimeMs: entry.mtimeMs })),
+        )
+        writeJson(res, 200, { path: abs, entries })
+      } catch (error) {
+        writeRouteError(res, error, 502)
+      } finally {
+        engine?.dispose()
+      }
+    },
+  }
+
+  return [hostsRoute, wsRoute, itemRoute, dirRoute, reconcileRoute, wslDistrosRoute, wslWsRoute, wslDirRoute]
 }

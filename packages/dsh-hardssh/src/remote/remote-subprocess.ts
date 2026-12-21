@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type {
   SubprocessHandle,
@@ -66,7 +66,7 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
 
   constructor(
     ctx: Context,
-    private readonly engine: SshEngine,
+    private readonly engine: PosixRemoteEngine,
     private readonly getState: () => WorkspaceState,
   ) {
     super(ctx)

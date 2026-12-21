@@ -5,7 +5,7 @@
  */
 
 import { PassThrough } from 'node:stream'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import type {
   SubprocessOutcome,
   SubprocessTerminalForeground,
@@ -156,7 +156,7 @@ export class SshTerminalHandle implements SubprocessTerminalHandle {
  * return the live terminal handle.
  */
 export async function spawnSshTerminal(
-  engine: SshEngine,
+  engine: PosixRemoteEngine,
   getState: () => WorkspaceState,
   spec: SubprocessTerminalSpawnSpec,
 ): Promise<SshTerminalHandle> {

@@ -5,7 +5,8 @@
  */
 
 import { PassThrough, type Duplex, type Writable } from 'node:stream'
-import type { SshEngine, ExecSession } from '../ssh/engine.ts'
+import type { ExecSession } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import type {
   SubprocessCollect,
   SubprocessHandle,
@@ -30,7 +31,7 @@ function resolveRemoteCwd(state: WorkspaceState, cwd: string | undefined): strin
 }
 
 /** Build the remote command text: cd, env -i scrub, exec the argv. */
-async function buildCommand(engine: SshEngine, alias: string, state: WorkspaceState, spec: SubprocessSpawnSpec): Promise<string> {
+async function buildCommand(engine: PosixRemoteEngine, alias: string, state: WorkspaceState, spec: SubprocessSpawnSpec): Promise<string> {
   const environment = serializeEnvironment(await readScrubbedRemoteEnvironment(engine, alias), spec.env)
   const argv = spec.argv.map(quoteShellArg).join(' ')
   return `cd -- ${quoteShellArg(resolveRemoteCwd(state, spec.cwd))} && exec env -i -- ${environment} ${argv}`
@@ -69,7 +70,7 @@ export class SshSubprocessHandle implements SubprocessHandle {
   private settled = false
 
   constructor(
-    private readonly engine: SshEngine,
+    private readonly engine: PosixRemoteEngine,
     private readonly getState: () => WorkspaceState,
     private readonly spec: SubprocessSpawnSpec,
     private readonly spillDir: string,

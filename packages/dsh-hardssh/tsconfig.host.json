@@ -46,6 +46,7 @@
     "src/remote-search.ts",
     "src/ssh/**/*.ts",
     "src/remote/**/*.ts",
+    "src/wsl/**/*.ts",
     "src/switch/**/*.ts"
   ]
 }

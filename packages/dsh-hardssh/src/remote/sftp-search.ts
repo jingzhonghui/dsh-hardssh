@@ -15,7 +15,7 @@
  */
 
 import { posix } from 'node:path'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import type { RemoteDirEntry } from '../ssh/protocol.ts'
 import { globToRegExp } from './glob-match.ts'
 
@@ -102,7 +102,7 @@ async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, task
  * like "no matches".
  */
 export class SftpSearchService {
-  constructor(private readonly engine: SshEngine) {}
+  constructor(private readonly engine: PosixRemoteEngine) {}
 
   /** Case-insensitive substring match on the entry name. */
   async searchNames(alias: string, root: string, query: string, limits: SftpSearchLimits & { maxHits: number }): Promise<{ hits: SftpNameHit[]; truncated: boolean }> {

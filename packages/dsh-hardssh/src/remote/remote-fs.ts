@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import { posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
   FsDeleteOutcome,
@@ -148,7 +148,7 @@ export class SshFileSystem extends FileSystem {
 
   constructor(
     ctx: Context,
-    private readonly engine: SshEngine,
+    private readonly engine: PosixRemoteEngine,
     private readonly getState: () => WorkspaceState,
     confineRoot?: string,
   ) {

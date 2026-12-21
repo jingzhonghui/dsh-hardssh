@@ -139,6 +139,11 @@ describe('capability report classification', () => {
   it('builds a read-only probe command with the marker and no traversal', () => {
     const command = capabilityProbeCommand()
     expect(command.startsWith(CAPABILITY_PROBE_MARKER)).toBe(true)
+    // Regression: the marker is a comment. Joining every statement onto that
+    // same line made a real shell ignore the whole probe and report nothing.
+    const lines = command.split('\n')
+    expect(lines.length).toBeGreaterThan(5)
+    expect(lines[1]).toContain("printf 'uname\\t%s\\n'")
     // `find /` is only ever asked to stat the root itself.
     expect(command).toContain('find / -maxdepth 0')
     expect(command).not.toMatch(/find \/[^ ]* -printf [^x]/)

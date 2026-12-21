@@ -7,7 +7,7 @@
  */
 
 import { SENSITIVE_ENV_PATTERN } from '@deepseek-ai/dsh-subprocess'
-import type { SshEngine } from '../ssh/engine.ts'
+import type { PosixRemoteEngine } from './posix-engine.ts'
 import { shellQuote as quoteShellArg } from '../shell.ts'
 
 /** Quote one argument for a POSIX login shell (canonical implementation in shell.ts). */
@@ -28,9 +28,9 @@ interface EnvironmentCacheEntry {
 }
 
 /** Per-engine alias caches (WeakMap so engines are collected with the pool). */
-const caches = new WeakMap<SshEngine, Map<string, EnvironmentCacheEntry>>()
+const caches = new WeakMap<PosixRemoteEngine, Map<string, EnvironmentCacheEntry>>()
 
-function cacheFor(engine: SshEngine): Map<string, EnvironmentCacheEntry> {
+function cacheFor(engine: PosixRemoteEngine): Map<string, EnvironmentCacheEntry> {
   let byAlias = caches.get(engine)
   if (byAlias === undefined) {
     byAlias = new Map()
@@ -44,7 +44,7 @@ function cacheFor(engine: SshEngine): Map<string, EnvironmentCacheEntry> {
  * Concurrent requests share one fetch; failures are never cached.
  */
 export function readScrubbedRemoteEnvironment(
-  engine: SshEngine,
+  engine: PosixRemoteEngine,
   alias: string,
 ): Promise<ReadonlyMap<string, string>> {
   const byAlias = cacheFor(engine)
@@ -70,12 +70,12 @@ export function readScrubbedRemoteEnvironment(
 }
 
 /** Drop cached environments for one alias (call after a host config change). */
-export function invalidateRemoteEnvironment(engine: SshEngine, alias: string): void {
+export function invalidateRemoteEnvironment(engine: PosixRemoteEngine, alias: string): void {
   cacheFor(engine).delete(alias)
 }
 
 /** One `env -0` round-trip, scrubbed (NUL-delimited so values keep newlines/=). */
-async function fetchScrubbedEnvironment(engine: SshEngine, alias: string): Promise<ReadonlyMap<string, string>> {
+async function fetchScrubbedEnvironment(engine: PosixRemoteEngine, alias: string): Promise<ReadonlyMap<string, string>> {
   const result = await engine.exec(alias, 'env -0', 10_000)
   if (!result.success) {
     throw new Error(`subprocess-ssh: cannot read the remote environment: ${result.stderr.trim() || 'unknown error'}`)
@@ -90,6 +90,7 @@ async function fetchScrubbedEnvironment(engine: SshEngine, alias: string): Promi
     environment.set(name, record.slice(separator + 1))
   }
   const scrubbed = scrubRemoteEnvironment(environment)
+  engine.scrubEnvironment?.(scrubbed)
   if (!scrubbed.has('HOME')) {
     // A stripped account (or a shell that exports no HOME) makes every
     // `$HOME/...` resolve to `/`, which is exactly how site scripts end up

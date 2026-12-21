@@ -58,6 +58,8 @@ export interface WorkspaceStoreView {
   findByAnchorSync(path: string): SshWorkspaceRecord | undefined
   /** Create an SSH workspace (title/alias/remoteRoot); the anchor is managed by the store. */
   create(input: { title: string; alias: string; remoteRoot: string }): Promise<SshWorkspaceRecord>
+  /** Create a native WSL workspace; the anchor is managed by the store. */
+  createWsl(input: { title?: string; distro: string; remoteRoot: string; user?: string }): Promise<SshWorkspaceRecord>
   rename(id: string, title: string): Promise<SshWorkspaceRecord | undefined>
   remove(id: string): Promise<boolean>
   /** Persist the DSH host workspace id (sidebar row identity) on the record. */
@@ -74,10 +76,15 @@ export interface WorkspaceStoreView {
  * projection cannot reuse any legacy accessor — it exists once for the generic
  * record source.
  */
+function isManagedProvider(id: string): boolean {
+  return id === 'ssh' || id === 'wsl'
+}
+
 function toSshWorkspaceDto(record: WorkspaceRecord): SshWorkspaceRecord {
   // A legacy alias maps 1:1 to provider.connectionRef.{id,alias} (migration
   // keeps both equal); prefer the display alias, falling back to the ref id.
   const alias = record.provider.connectionRef?.alias ?? record.provider.connectionRef?.id ?? ''
+  const wslUser = typeof record.location.options?.user === 'string' ? record.location.options.user : undefined
   // Every SSH record created through this plugin carries a managed anchor; a
   // hand-made record without one projects an empty anchor (never throws, so
   // stale sidebar lists keep rendering) and simply never binds a session.
@@ -85,6 +92,9 @@ function toSshWorkspaceDto(record: WorkspaceRecord): SshWorkspaceRecord {
   return {
     id: record.id,
     title: record.title,
+    providerId: record.provider.id === 'wsl' ? 'wsl' : 'ssh',
+    ...(record.provider.id === 'wsl' ? { distro: record.provider.connectionRef?.id ?? alias } : {}),
+    ...(wslUser === undefined ? {} : { wslUser }),
     alias,
     remoteRoot: record.location.root,
     anchorPath,
@@ -218,21 +228,21 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
   async list(): Promise<SshWorkspaceRecord[]> {
     await this.ready
     const records = await this.core.list()
-    return records.filter(record => record.provider.id === 'ssh').map(toSshWorkspaceDto)
+    return records.filter(record => isManagedProvider(record.provider.id)).map(toSshWorkspaceDto)
   }
 
   /** WorkspaceCore.get() returns generic records, so this narrows to SSH and projects the DTO. */
   async get(id: string): Promise<SshWorkspaceRecord | undefined> {
     await this.ready
     const record = await this.core.get(id)
-    return record === undefined || record.provider.id !== 'ssh' ? undefined : toSshWorkspaceDto(record)
+    return record === undefined || !isManagedProvider(record.provider.id) ? undefined : toSshWorkspaceDto(record)
   }
 
   /** WorkspaceCore.findByAnchor() also resolves non-SSH workspaces, so this projects only SSH owners. */
   async findByAnchor(path: string): Promise<SshWorkspaceRecord | undefined> {
     await this.ready
     const record = await this.core.findByAnchor(path)
-    return record === undefined || record.provider.id !== 'ssh' ? undefined : toSshWorkspaceDto(record)
+    return record === undefined || !isManagedProvider(record.provider.id) ? undefined : toSshWorkspaceDto(record)
   }
 
   /** WorkspaceCore has no synchronous anchor lookup on the public surface, so this resolves the detached ledger snapshot lexically. */
@@ -240,7 +250,7 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     const canonical = safeRealpathSync(path)
     if (canonical === undefined) return undefined
     const anchors = this.core.ledger.snapshotSync().records
-      .filter(record => record.provider.id === 'ssh' && record.anchor !== undefined)
+      .filter(record => isManagedProvider(record.provider.id) && record.anchor !== undefined)
       .map(record => ({ normalized: baseNormalizeAnchorPath(record.anchor!.path), record }))
       .sort((a, b) => b.normalized.length - a.normalized.length) // longest prefix first
     for (const { normalized, record } of anchors) {
@@ -267,6 +277,24 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     return toSshWorkspaceDto(record)
   }
 
+  /** Create a native WSL workspace under the same managed anchor layout. */
+  async createWsl(input: { title?: string; distro: string; remoteRoot: string; user?: string }): Promise<SshWorkspaceRecord> {
+    await this.ready
+    const root = normalizeSshRemoteRoot(input.remoteRoot)
+    const id = randomUUID()
+    const title = (input.title ?? '').trim() || `WSL:${root.split('/').filter(Boolean).pop() ?? input.distro}`
+    const options = input.user === undefined || input.user === '' ? {} : { user: input.user }
+    const record = await this.core.create({
+      schemaVersion: WORKSPACE_LEDGER_SCHEMA_VERSION,
+      id,
+      title,
+      provider: { id: 'wsl', connectionRef: { id: input.distro, alias: input.distro } },
+      location: { kind: 'posix', root, ...(Object.keys(options).length === 0 ? {} : { options }) },
+      anchor: { path: join(this.anchorBase, id), mode: 'managed' },
+    })
+    return toSshWorkspaceDto(record)
+  }
+
   /** Title edits route through the generic update (the generic ledger has no SSH-specific rename). */
   async rename(id: string, title: string): Promise<SshWorkspaceRecord | undefined> {
     await this.ready
@@ -274,9 +302,9 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     // provider before mutating so an arbitrary generic id cannot rename a local
     // or third-party workspace through the SSH API.
     const existing = await this.core.get(id)
-    if (existing === undefined || existing.provider.id !== 'ssh') return undefined
+    if (existing === undefined || !isManagedProvider(existing.provider.id)) return undefined
     const record = await this.core.update(id, { title: title.trim() })
-    return record === undefined || record.provider.id !== 'ssh' ? undefined : toSshWorkspaceDto(record)
+    return record === undefined || !isManagedProvider(record.provider.id) ? undefined : toSshWorkspaceDto(record)
   }
 
   /**
@@ -293,7 +321,7 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     await this.ready
     if (shellWorkspaceId === '') return
     const existing = await this.core.get(id)
-    if (existing === undefined || existing.provider.id !== 'ssh') return
+    if (existing === undefined || !isManagedProvider(existing.provider.id)) return
     if (existing.extensions?.shellWorkspaceId === shellWorkspaceId) return
     await this.core.update(id, {
       extensions: { ...(existing.extensions ?? {}), shellWorkspaceId },
@@ -306,7 +334,7 @@ export class GenericWorkspaceStore implements WorkspaceStoreView {
     // Match every other projection method: only SSH-owned records may cross
     // this mutation boundary. No new Core CAS surface is introduced here.
     const existing = await this.core.get(id)
-    if (existing === undefined || existing.provider.id !== 'ssh') return false
+    if (existing === undefined || !isManagedProvider(existing.provider.id)) return false
     return this.core.remove(id)
   }
 

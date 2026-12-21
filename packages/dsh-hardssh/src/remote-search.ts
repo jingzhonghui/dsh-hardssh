@@ -21,7 +21,7 @@
  */
 
 import { posix } from 'node:path'
-import type { SshEngine } from './ssh/engine.ts'
+import type { PosixRemoteEngine } from './remote/posix-engine.ts'
 import type { RemoteCapabilities } from './ssh/capabilities/service.ts'
 import { unknownCapabilities } from './ssh/capabilities/service.ts'
 import { SftpSearchService } from './remote/sftp-search.ts'
@@ -251,7 +251,7 @@ export class RemoteSearchService {
   private readonly sftp: SftpSearchService
 
   constructor(
-    private readonly engine: SshEngine,
+    private readonly engine: PosixRemoteEngine,
     private readonly capabilities: (alias: string, signal?: AbortSignal) => Promise<RemoteCapabilities>,
   ) {
     this.sftp = new SftpSearchService(engine)
@@ -391,7 +391,18 @@ export class RemoteSearchService {
       if (result.body === '' && result.exitCode !== 0) {
         throw new Error(result.stderr.trim() !== '' ? result.stderr.trim() : `remote grep failed with exit code ${result.exitCode}`)
       }
-      // -Z emits `file\0:line` then bare `:line` continuations for the same file.
+      // -Z terminates the file NAME with NUL: `file\0line:content` for the
+      // first hit and `file\0line:content` (or a bare `line:content`) again for
+      // further hits in the same file. Rebuild one `file:line:content` record.
+      const normalizeMatch = (file: string, rest: string): string => {
+        // Existing adapters/tests sometimes synthesize `file\\0:content`; only
+        // strip the separator colon when it precedes a real `line:` number.
+        if (rest.startsWith(':')) {
+          const body = rest.slice(1)
+          return /^\d+:/.test(body) ? `${file}:${body}` : `${file}${rest}`
+        }
+        return `${file}:${rest}`
+      }
       const lines: string[] = []
       let lastFile: string | undefined
       for (const line of result.body.split('\n')) {
@@ -399,9 +410,12 @@ export class RemoteSearchService {
         const nul = line.indexOf('\0')
         if (nul >= 0) {
           lastFile = line.slice(0, nul)
-          lines.push(lastFile + line.slice(nul + 1))
+          lines.push(normalizeMatch(lastFile, line.slice(nul + 1)))
         } else if (lastFile !== undefined && line.startsWith(':')) {
-          lines.push(lastFile + line)
+          lines.push(normalizeMatch(lastFile, line))
+        } else if (lastFile !== undefined && /^\d+:/.test(line)) {
+          // GNU grep repeats the `\0`; some builds continue with `line:content`.
+          lines.push(normalizeMatch(lastFile, line))
         } else {
           lines.push(line)
         }

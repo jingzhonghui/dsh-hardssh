@@ -75,6 +75,9 @@ export const WORKSPACE_API = {
   state: WORKSPACE_API_BASE + '/state',
   sshWorkspaces: WORKSPACE_API_BASE + '/ws',
   sshWorkspaceDir: WORKSPACE_API_BASE + '/ws/dir',
+  wslWorkspaces: WORKSPACE_API_BASE + '/wsl/ws',
+  wslDistros: WORKSPACE_API_BASE + '/wsl/distros',
+  wslWorkspaceDir: WORKSPACE_API_BASE + '/wsl/dir',
 } as const
 
 /**
@@ -89,6 +92,12 @@ export interface SshWorkspaceRecord {
   id: string
   /** Display title (sidebar). */
   title: string
+  /** Backing provider: SSH (legacy default) or native WSL. */
+  providerId?: 'ssh' | 'wsl'
+  /** WSL distribution name (present when providerId === 'wsl'). */
+  distro?: string
+  /** Optional Linux user for a WSL workspace. */
+  wslUser?: string
   /** SSH host alias (dsh-ssh host store). */
   alias: string
   /** Resolved absolute remote root (the remote directory to operate in). */
