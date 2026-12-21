@@ -12,6 +12,16 @@
 把服务器上的任意目录变成 **SSH 工作区**：绑定后，该会话里的文件读写与命令执行**透明地运行在远端主机**，
 你和 agent 都像在操作本机一样工作——同时提供完整的 SSH 运维面板（终端、传输、隧道、命令）。
 
+### 原生 WSL 工作区（v0.3.0，Windows）
+
+Windows 宿主新增内置 `wsl` provider：在 **Add workspace** 选择 **WSL 工作区…**，挑选已安装的 WSL 发行版（可选 Linux 用户）、设置 Linux 工作目录即可。
+会话内的 `read` / `write` / `edit` / `apply_patch` / `bash` / `glob` / `grep` 与终端经 `ctx.fs` / `ctx.subprocess` 透明进入 WSL，**直接通过 `wsl.exe --exec` 与 Linux 用户态通信，不需要在 WSL 内安装或启动 `sshd`/OpenSSH**，也不使用 UNC 作为文件传输。
+
+- 首期验证基线：Windows + WSL2 + Ubuntu 22.04（GNU/coreutils、`/bin/sh`、`stat`、`find -printf`、`grep -Z`、`realpath -z/-m`、`timeout`、`mktemp`）。无 `rg` 时搜索走 GNU `find/grep` 模板。
+- `pwsh` / `powershell` / `cmd` 是 Windows 原生程序，在 WSL 工作区会话里仍按既有规则在本机执行；右侧 SSH 运维台只服务 SSH 工作区，不指向 WSL。
+- **WSL 不是沙箱**：发行版内命令可访问 `/mnt/c` 等挂载并执行互操作程序。文件接口仍按工作区根目录做 realpath/符号链接限制，命令环境已去除 `/mnt` 互操作 PATH 与 `WSLENV`，但这不等于安全隔离。
+- 已知边界：极端进程清理（`setsid`、忽略 `TERM` 后脱离进程组的守护进程）尚未纳入正式自动化矩阵；工作目录建议放在 Linux 文件系统（如 `/home/...`）而非 `/mnt/c`。
+
 ## 界面预览
 
 <div align="center">

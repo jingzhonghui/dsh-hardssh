@@ -14,6 +14,16 @@ command execution in that session run **transparently on the remote host** — y
 the agent work exactly as if it were local — plus a complete SSH operations panel
 (terminal, transfers, tunnels, commands).
 
+### Native WSL workspaces (v0.3.0, Windows)
+
+The Windows host now registers a built-in `wsl` provider. Pick **WSL workspace…** in **Add workspace**, choose an installed WSL distribution (optionally a Linux user) and a Linux working directory.
+In that session `read` / `write` / `edit` / `apply_patch` / `bash` / `glob` / `grep` and the terminal run transparently inside WSL through `ctx.fs` / `ctx.subprocess`, using **`wsl.exe --exec` directly against the Linux userland — no `sshd`/OpenSSH is required inside WSL**, and UNC is not used as the file transport.
+
+- First verified baseline: Windows + WSL2 + Ubuntu 22.04 with GNU/coreutils (`/bin/sh`, `stat`, `find -printf`, `grep -Z`, `realpath -z/-m`, `timeout`, `mktemp`). Without `rg`, search uses the GNU `find`/`grep` templates.
+- `pwsh` / `powershell` / `cmd` remain Windows-native client programs and still run locally; the right-sidebar SSH operations console only targets SSH workspaces, never WSL.
+- **WSL is not a sandbox**: commands inside the distribution can reach `/mnt/c` and interop executables. File APIs keep the workspace-root realpath/symlink confinement and the command environment strips `/mnt` interop PATH entries and `WSLENV`, but that is not a security boundary.
+- Known gap: the full termination matrix for detached daemons (`setsid`, processes ignoring `TERM`) is not yet part of the formal automated suite. Prefer Linux-native roots such as `/home/...` over `/mnt/c`.
+
 ## Screenshots
 
 <div align="center">
