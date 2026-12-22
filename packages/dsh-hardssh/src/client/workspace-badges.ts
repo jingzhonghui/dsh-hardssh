@@ -1,16 +1,16 @@
 /**
- * Sidebar workspace-row augmentation: labels every host workspace row whose
- * title matches an SSH-bound workspace with a compact remote badge
- * (`alias @ remoteRoot`), so a glance tells a local workspace from a remote
- * one. Pure DOM-level extension (the sidebar shell exposes no slot for row
- * decoration), following the dsh-ssh sidebar-entry precedent: a
- * MutationObserver self-heals when React re-renders displace the injected
- * badge.
+ * Sidebar workspace-row augmentation: labels every host workspace row owned by
+ * an SSH/WSL-bound workspace with a compact remote badge (`alias @ remoteRoot`),
+ * so a glance tells a local workspace from a remote one. Pure DOM-level
+ * extension (the sidebar shell exposes no slot for row decoration), following
+ * the dsh-ssh sidebar-entry precedent: a MutationObserver self-heals when React
+ * re-renders displace the injected badge.
  *
- * The row title alone matches: SSH-bound workspace titles are unique enough
- * in practice (the ledger title is what the row shows). A title match against
- * `~/.dsh/ssh-workspaces/<id>` anchors also works when the host picks that
- * default title.
+ * The row's shell workspace id is authoritative. A title match is only a
+ * legacy fallback for rows that carry no `data-row-key` at all, and only when
+ * that title is unambiguous among both the plugin's records and the rendered
+ * workspace rows. Native local workspaces are absent from the plugin ledger, so
+ * their titles must never be able to claim a remote record's badge.
  *
  * @module dsh-hardssh/client/workspace-badges
  */
@@ -115,9 +115,10 @@ function ensureSpinnerStyle(): void {
  * @param workspaces - the SSH workspace records (id/title/alias/remoteRoot).
  * @param connected - aliases with a live pooled connection (badge coloring).
  * @param connecting - aliases currently probing/connecting (spinner badge).
- * @param byWorkspaceId - shell workspace id → the SSH record owning it. A native
- *   rename changes the row's title but not its `data-row-key`, so matching by id
- *   keeps the badge through a rename (the title lookup stays as a fallback).
+ * @param byWorkspaceId - shell workspace id → the remote record owning it. A
+ *   native rename changes the row's title but not its `data-row-key`, so matching
+ *   by id keeps the badge through a rename. A known workspace id that is absent
+ *   from this map is a native local (or other-provider) row: it gets no badge.
  * @returns disposer.
  */
 export function mountWorkspaceBadges(
@@ -138,6 +139,14 @@ export function mountWorkspaceBadges(
   const labels = anchorLabels(workspaces)
   ensureSpinnerStyle()
 
+  /** The displayed title without any badge an older build left inside it. */
+  const readTitle = (titleEl: HTMLElement): string => {
+    if (titleEl.querySelector('[data-ssh-badge]') === null) return titleEl.textContent?.trim() ?? ''
+    const clone = titleEl.cloneNode(true) as HTMLElement
+    for (const nested of clone.querySelectorAll('[data-ssh-badge]')) nested.remove()
+    return clone.textContent?.trim() ?? ''
+  }
+
   /** Decorate one project row: mount/replace the badge with the row's live
    *  connection state (connected / connecting / disconnected).
    *
@@ -147,8 +156,10 @@ export function mountWorkspaceBadges(
    *  remote label) right after it. Instead the shell's bubble text is rewritten
    *  by `patchTooltips()`, so there is exactly one tooltip and it shows the
    *  remote directory. A stale `<title>` left by an older build of this plugin
-   *  is cleared here so an upgraded session heals without a reload. */
-  const decorate = (row: HTMLElement): void => {
+   *  is cleared here so an upgraded session heals without a reload.
+   *  @param renderedTitleCounts - how many sidebar rows currently display each
+   *    title; used to keep the legacy title fallback off colliding rows. */
+  const decorate = (row: HTMLElement, renderedTitleCounts: ReadonlyMap<string, number>): void => {
     const titleEl = row.querySelector<HTMLElement>(TITLE_SELECTOR)
     if (titleEl === null || titleEl === undefined) return
     // The shell's row is `projectRow > [slot, slot, projectText > title, rowActions]`.
@@ -167,12 +178,24 @@ export function mountWorkspaceBadges(
     const rowKey = row.getAttribute('data-row-key') ?? ''
     const rowWorkspaceId = rowKey.startsWith('workspace:') ? rowKey.slice('workspace:'.length) : undefined
     const title = titleEl.textContent?.trim() ?? ''
-    // Title matching is a FALLBACK and only when the title is unambiguous: two
-    // workspaces may share a name, and a title-keyed map would then put the other
-    // workspace's alias/remote on this row (the same-name bug).
-    const titleTarget = (titleCounts.get(title) ?? 0) === 1 ? byTitle.get(title) : undefined
-    const target = (rowWorkspaceId === undefined ? undefined : byWorkspaceId?.get(rowWorkspaceId)) ?? titleTarget
-    if (target === undefined) return
+    // A row tagged by the shell is identified ONLY by its stable workspace id.
+    // The ledger holds remote records only, so a native local row's id is
+    // naturally absent from `byWorkspaceId`; falling back to its title there
+    // would mark the local row remote whenever it shares a name with a remote
+    // workspace (native local rows are not counted in `titleCounts`).
+    // Title matching is reserved for legacy rows with no workspace id, and only
+    // when the title is unambiguous both among remote records and among the
+    // rows actually rendered: the same name may identify more than one place.
+    const titleTarget = (titleCounts.get(title) ?? 0) === 1 && (renderedTitleCounts.get(title) ?? 0) === 1
+      ? byTitle.get(title)
+      : undefined
+    const target = rowWorkspaceId !== undefined ? byWorkspaceId?.get(rowWorkspaceId) : titleTarget
+    if (target === undefined) {
+      // Heal a badge an older build left as a sibling on a row that is no longer
+      // ours (for example a native local row behind the same-name bug).
+      if (existing !== null) existing.remove()
+      return
+    }
     // Heal a title this plugin used to set, and drop a shell-provided <title>
     // whose text is the local anchor (that would be a native duplicate of the
     // bubble `patchTooltips` already fixes).
@@ -221,8 +244,16 @@ export function mountWorkspaceBadges(
 
   /** Scan the sidebar column for project rows and decorate each. */
   const scan = (): void => {
-    for (const row of document.querySelectorAll<HTMLElement>(PROJECT_ROW_SELECTOR)) {
-      decorate(row)
+    const rows = [...document.querySelectorAll<HTMLElement>(PROJECT_ROW_SELECTOR)]
+    const renderedTitleCounts = new Map<string, number>()
+    for (const row of rows) {
+      const titleEl = row.querySelector<HTMLElement>(TITLE_SELECTOR)
+      if (titleEl === null || titleEl === undefined) continue
+      const title = readTitle(titleEl)
+      renderedTitleCounts.set(title, (renderedTitleCounts.get(title) ?? 0) + 1)
+    }
+    for (const row of rows) {
+      decorate(row, renderedTitleCounts)
     }
   }
 

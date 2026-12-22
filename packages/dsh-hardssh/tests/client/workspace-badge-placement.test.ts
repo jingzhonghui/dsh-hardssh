@@ -123,3 +123,76 @@ describe('workspace badge with duplicate titles', () => {
     expect(ambiguous.row.querySelector('[data-ssh-badge]')).toBeNull()
   })
 })
+
+describe('remote workspace and same-named native local workspace', () => {
+  it('badges only the remote row when the native local row shares its title', () => {
+    // Regression: the ledger contains only the remote record, so its title is
+    // "unique" among plugin records. The local workspace is not in that ledger
+    // at all. Falling back to the title for a row that carries a known shell id
+    // that maps to no record therefore put the remote badge on the local row.
+    const remote = row('GhostStack')
+    const local = row('GhostStack')
+    remote.row.setAttribute('data-row-key', 'workspace:remote-shell-id')
+    local.row.setAttribute('data-row-key', 'workspace:local-shell-id')
+    const records = [
+      { id: 'r1', title: 'GhostStack', alias: 'work-73', remoteRoot: '/srv/GhostStack', anchorPath: 'C:\\anchors\\r1' },
+    ]
+    const byWorkspaceId = new Map([
+      ['remote-shell-id', { alias: 'work-73', remoteRoot: '/srv/GhostStack' }],
+    ])
+    disposers.push(mountWorkspaceBadges(records, undefined, undefined, byWorkspaceId))
+
+    const remoteBadge = remote.row.querySelector<HTMLElement>('[data-ssh-badge]')
+    expect(remoteBadge).not.toBeNull()
+    expect(remoteBadge!.title).toContain('/srv/GhostStack')
+    expect(remoteBadge!.title).toContain('work-73')
+    expect(local.row.querySelector('[data-ssh-badge]')).toBeNull()
+  })
+
+  it('does not fall back to the title for any row whose shell id has no remote record', () => {
+    const local = row('GhostStack')
+    local.row.setAttribute('data-row-key', 'workspace:local-shell-id')
+    const records = [
+      { id: 'r1', title: 'GhostStack', alias: 'work-73', remoteRoot: '/srv/GhostStack', anchorPath: 'C:\\anchors\\r1' },
+    ]
+    // No id mapping at all: the row is identified as not-ours by its row key,
+    // so a unique title must not turn it remote.
+    disposers.push(mountWorkspaceBadges(records))
+
+    expect(local.row.querySelector('[data-ssh-badge]')).toBeNull()
+  })
+
+  it('removes a stale sibling badge from a native local row', () => {
+    const local = row('GhostStack')
+    local.row.setAttribute('data-row-key', 'workspace:local-shell-id')
+    // An older build wrongly injected the remote badge next to projectText.
+    const stale = document.createElement('span')
+    stale.dataset.sshBadge = 'disconnected'
+    stale.textContent = 'work-73'
+    local.projectText.after(stale)
+    const records = [
+      { id: 'r1', title: 'GhostStack', alias: 'work-73', remoteRoot: '/srv/GhostStack', anchorPath: 'C:\\anchors\\r1' },
+    ]
+    const byWorkspaceId = new Map([
+      ['remote-shell-id', { alias: 'work-73', remoteRoot: '/srv/GhostStack' }],
+    ])
+    disposers.push(mountWorkspaceBadges(records, undefined, undefined, byWorkspaceId))
+
+    expect(local.row.querySelector('[data-ssh-badge]')).toBeNull()
+    expect(local.titleEl.textContent).toBe('GhostStack')
+  })
+
+  it('shows neither a badge nor a remote guess when two keyless legacy rows share a title', () => {
+    const first = row('GhostStack')
+    const second = row('GhostStack')
+    const records = [
+      { id: 'r1', title: 'GhostStack', alias: 'work-73', remoteRoot: '/srv/GhostStack', anchorPath: 'C:\\anchors\\r1' },
+    ]
+    disposers.push(mountWorkspaceBadges(records))
+
+    // Without row ids the two rows are indistinguishable: marking both remote
+    // is the reported bug, so the legacy fallback must stay silent.
+    expect(first.row.querySelector('[data-ssh-badge]')).toBeNull()
+    expect(second.row.querySelector('[data-ssh-badge]')).toBeNull()
+  })
+})
