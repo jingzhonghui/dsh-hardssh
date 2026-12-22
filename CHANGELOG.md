@@ -2,6 +2,16 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
+## v0.3.2 — 2026-12-22
+
+### 修复同名本地工作区被误标为远程工作区
+
+- **问题**：远程 SSH 工作区 `GhostStack`（`work-73:/home/jzh/Data/code/ghoststack/GhostStack`）与同名本地工作区 `C:\data\code\GhostStack` 并存时，侧栏两行都显示了远程云朵徽章。核对结果：插件台账只有远程记录，工作区注册表中的本地记录也仍指向本地目录，错误只在客户端徽章匹配。
+- **根因**：旧客户端先按 DSH 工作区 id 查找远程记录，查不到时回退到标题。本地行不在只保存远程记录的插件台账中，而远程标题在台账内唯一，于是同名本地行也被挂上 `work-73` 徽章。此前修复已提交到源码，但桌面 profile 仍安装旧 0.3.1 包（其内嵌客户端没有该修复），重新安装旧包后问题复现。
+- **修复**：带 `data-row-key="workspace:<id>"` 的侧栏行只按稳定工作区 id 匹配 SSH/WSL 远程记录；id 没有远程映射就不显示徽章，并清理旧版误挂的徽章。标题兜底仅用于没有工作区 id 的旧 DOM 行，且要求标题在远程记录和实际渲染的行中都唯一。改动位于 `packages/dsh-hardssh/src/client/workspace-badges.ts`。
+- **验证**：`tests/client/workspace-badge-placement.test.ts` 覆盖同名本地/远程、未知 id、旧徽章清理和无 id 歧义行，与 `workspace-badges`、`workspace-title-sync` 三个定向文件共 22 项通过；默认套件 85 个文件通过、1 个跳过（799 项通过、6 项跳过），类型检查与 0.3.2 重新构建通过。修复以新版本 tarball 安装到桌面 profile，避免旧 0.3.1 包再次覆盖客户端；安装后的 `lib/client.js` 与已测试的构建产物 SHA-256 一致。
+- **升级注意**：桌面应用必须完全退出后重新打开，新版本才会从冷启动完整生效。进程内热移除再安装会在 `hardssh-fs` / `hardssh-subprocess` 注册覆盖服务时与原生 `fs` / `subprocess` 冲突，不能用于升级本插件。
+
 ## v0.3.1 — 2026-12-21
 
 ### 修复 WSL 工作区新建会话失败（`session/workspace-attach-failed`）
