@@ -71,18 +71,18 @@ describe('runtime compatibility contract', () => {
 
   it('covers every DeepSeek peer in the tested component manifest', () => {
     const peers = Object.keys(packageJson.peerDependencies).filter(name => name.startsWith('@deepseek-ai/'))
-    const set = manifest('dsh-0.3.0-rc.4')
-    expect(set.name).toBe('dsh-0.3.0-rc.4')
+    const set = manifest('dsh-0.4.0-rc.1')
+    expect(set.name).toBe('dsh-0.4.0-rc.1')
     for (const peer of peers) expect(set.packages[peer], `${set.name} omits ${peer}`).toBeTypeOf('string')
   })
 
-  it('binds engines.dsh and the node engine to the tested rc.4 line', () => {
+  it('binds engines.dsh and the node engine to the tested 0.4.0-rc.1 line', () => {
     expect(packageJson.engines?.dsh).toBe(TESTED_DSH_RANGE)
     expect(packageJson.engines?.node).toBe(TESTED_NODE_RANGE)
   })
 
   it('publishes bounded compatibility claims, never an unbounded wildcard', () => {
-    expect(TESTED_DSH_RANGE).toBe('>=0.3.0-rc.4 <0.4.0-0')
+    expect(TESTED_DSH_RANGE).toBe('>=0.4.0-rc.1 <0.5.0-0')
     expect(TESTED_NODE_RANGE).toBe('^24.22.3 || >=26.13.1')
     expect(packageJson.engines?.dsh).toBe(TESTED_DSH_RANGE)
     for (const [name, range] of Object.entries(packageJson.peerDependencies)) {

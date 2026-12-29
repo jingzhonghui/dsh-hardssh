@@ -15,8 +15,10 @@
  *
  * Occupancy: the directory-flow holes are `kind: 'single'`, so registering
  * here replaces the native-only occupant. The native local path is restored
- * through `host.pickDirectory`. All three DSH directory-flow holes are
- * occupied (see client/index.ts).
+ * through `host.pickDirectory`. The three DSH Add-workspace directory-flow
+ * holes are occupied (see client/index.ts). DSH 0.4.0's fourth hole,
+ * `workspace.dialogs.directoryFlow`, is intentionally left to the native
+ * folder picker because it appends a folder to the workspace being edited.
  *
  * @module dsh-hardssh/client/directory-flow
  */

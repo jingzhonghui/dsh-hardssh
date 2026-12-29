@@ -3,16 +3,19 @@ import type { Context } from '@deepseek-ai/cordis'
 /**
  * DSH component line covered by the compatibility matrix.
  *
- * The 0.3 line rewrote several surfaces this plugin builds on: the Cordis
- * context moved to `ctx[Context.root]`, settings became `describe()`-driven
- * forms, `FileSystem` gained `patchText` / `deleteFile` / `moveFile`, and the
- * Web client runs on React 19 without `@deepseek-ai/dsh-client-runtime`.
+ * The 0.4 line moved several surfaces this plugin builds on: Cordis is now
+ * 4.3 (listener options are objects, associated service keys use `:`, and the
+ * timer moved to `std:timer`), Workspace Files takes an authorized
+ * `WorkspaceFileScope` (`roots` bindings) plus an explicit `WorkspaceLocation`
+ * instead of `workspaceRoot` and a bare path, Workspace storage is version 3
+ * (workspaces own environments and are registered under `workspaceRegistry`),
+ * and the Workspace UI gained the `workspace.dialogs.directoryFlow` hole.
  * The declared range and node engine match the empirically verified
- * `dsh-0.3.0-rc.4` set (see compat/README.md and `compat/dsh-0.3.0-rc.4.json`).
+ * `dsh-0.4.0-rc.1` set (see compat/README.md and `compat/dsh-0.4.0-rc.1.json`).
  * `engines.dsh` alone decides DSH compatibility, so the peer ranges are kept in
  * lockstep for package-manager consumers but are not consulted by DSH itself.
  */
-export const TESTED_DSH_RANGE = '>=0.3.0-rc.4 <0.4.0-0'
+export const TESTED_DSH_RANGE = '>=0.4.0-rc.1 <0.5.0-0'
 /** Node versions exercised in CI and accepted by package.json. */
 export const TESTED_NODE_RANGE = '^24.22.3 || >=26.13.1'
 

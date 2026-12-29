@@ -78,9 +78,16 @@ describe('native WorkspaceFiles + SwitchFileSystem', () => {
 
     // The real native-sidebar sequence: inspect (resolve + lstat), confine
     // (resolve + contains), listDir, and fileUrl.
+    // DSH 0.4.0: WorkspaceFiles takes the authorized Session scope (with
+    // `roots` bindings) and an explicit WorkspaceLocation, not a
+    // `{ sessionId, workspaceRoot }` pair with a bare path.
+    const scope = {
+      sessionId: 'local-session' as never,
+      roots: [{ host: { kind: 'local' as const }, rootDir: localRoot }],
+    }
     const listing = await workspaceFiles(ctx).list(
-      { sessionId: 'local-session' as never, workspaceRoot: localRoot },
-      localRoot,
+      scope,
+      { path: localRoot },
       new AbortController().signal,
     )
     expect(listing.entries.map(entry => entry.name)).toEqual(expect.arrayContaining([
@@ -129,9 +136,13 @@ describe('native WorkspaceFiles + SwitchFileSystem', () => {
     })
 
     const serviceFs = ctx.fs
+    const scope = {
+      sessionId: 'ssh-session' as never,
+      roots: [{ host: { kind: 'local' as const }, rootDir: anchor }],
+    }
     const listing = await workspaceFiles(ctx).list(
-      { sessionId: 'ssh-session' as never, workspaceRoot: anchor },
-      anchor,
+      scope,
+      { path: anchor },
       new AbortController().signal,
     )
     expect(listing.entries.map(entry => entry.name)).toContain('remote.txt')

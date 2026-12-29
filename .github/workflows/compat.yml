@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         node: ['24.22.3']
-        # Only sets that pass (see compat/README.md). Plugin 0.2.10 targets the
-        # DSH 0.3.0-rc.4 line; its Node floor is 24.22.3 (or 26.13.1+).
-        dsh: ['dsh-0.3.0-rc.4']
+        # Only sets that pass (see compat/README.md). Plugin 0.3.3 targets the
+        # DSH 0.4.0-rc.1 line; its Node floor is 24.22.3 (or 26.13.1+).
+        dsh: ['dsh-0.4.0-rc.1']
 
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
         run: pnpm test
 
       - name: Test complete suite once
-        if: matrix.dsh == 'dsh-0.3.0-rc.4'
+        if: matrix.dsh == 'dsh-0.4.0-rc.1'
         run: pnpm test:all
 
       - name: Build

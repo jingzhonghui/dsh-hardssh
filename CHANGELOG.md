@@ -2,6 +2,17 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
+## v0.3.3 — 2026-12-29
+
+### 适配 DSH 0.4.0-rc.1（Cordis 4.3.0）
+
+- **版本声明**：`engines.dsh` 与全部 `@deepseek-ai/dsh-*` `peerDependencies` 从 `>=0.3.0-rc.4 <0.4.0-0` 调整为 `>=0.4.0-rc.1 <0.5.0-0`，Cordis peer 调整为 `^4.3.0`。开发依赖整体切换到 DSH `0.4.0-rc.1`、Cordis `4.3.0` 与 schemastery `3.21.0`；旧 `compat/dsh-0.3.0-rc.4.json` 由 `compat/dsh-0.4.0-rc.1.json` 取代，CI 矩阵同步更新。旧版本 `0.3.0`–`0.3.2` 仍面向 DSH `0.3.0-rc.4` 线，本版不反向兼容该线。
+- **Workspace Files 新坐标签名**：DSH `0.4.0-rc.1` 的 `WorkspaceFiles`（工作区文件服务）改为接收已授权的 `WorkspaceFileScope`（带 `roots` 绑定）和显式 `WorkspaceLocation`，不再接受 `{ sessionId, workspaceRoot }` 与裸路径。`tests/workspace-files-integration.test.ts` 已迁移到新签名，继续验证本地根目录及 SSH 锚点经 `SwitchFileSystem` 的列表读取，并保留跨世界 containment（包含关系）拒绝断言；生产侧路由门面无需改写。
+- **工作区存储 v3 与注册表**：核对 DSH `0.4.0-rc.1` 的 `dsh-workspace`，工作区存储域仍以 `domain='workspace'`、`table='workspaces'`、`operation='deleted'` 发出 `domain/changed`，注册表服务为 `workspaceRegistry`。插件已有的双名称查找（`workspace` / `workspaceRegistry`）与启动注入可直接命中，无需迁移或改写用户的 `storages/workspace.json`。
+- **界面接口**：DSH `0.4.0-rc.1` 将侧栏工作区右键菜单的重命名改为“编辑工作区”，并在该对话框新增第四个目录流槽位 `workspace.dialogs.directoryFlow` 供“添加文件夹”使用。插件继续占用三个“添加工作区”槽位；第四个槽位有意留给原生文件夹选择器，避免“添加文件夹”误打开“添加工作区”流程。侧栏行的 `data-row-key="workspace:<id>"`、`projectRow` / `projectText` / `title` 类名以及文件面板的 `data-files-root` 在 `0.4.0-rc.1` 中仍保留，徽章与路径改写选择器继续有效。
+- **Cordis 4.3 核对**：插件未使用需要迁移的 `ctx.on(..., true)` 布尔选项、`timer` 服务注入或 `remote.*` / `connection.authentication` / `uiSession.*` 形式的内联服务键；客户端依赖的平台模块与 `sidebar.panellist`、`main`、`sidebar.right.pane.tab`、`sidebarRightTabs` 等槽位/服务在新版本中仍存在。
+- **验证**：在 DSH `0.4.0-rc.1` 开发依赖下 `pnpm typecheck` 通过；默认套件 85 个文件通过、1 个跳过（799 项通过、6 项跳过）。使用桌面应用自带的 `0.4.0-rc.1` 运行时在隔离 Web 实例冷启动实测：插件 `0.3.3` 激活，`GET /api/dsh-ssh/health` 返回 `packageVersion=0.3.3`、`testedDshRange=>=0.4.0-rc.1 <0.5.0-0`，`sshTools` / `workspaceCore` / `fsRouting` / `subprocessRouting` 全部 `ready`，并可由 `/api/dsh-ssh/hosts` 列出现有主机。
+
 ## v0.3.2 — 2026-12-22
 
 ### 修复同名本地工作区被误标为远程工作区

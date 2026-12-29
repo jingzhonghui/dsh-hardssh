@@ -149,10 +149,16 @@ export function apply(ctx: ClientContext): void {
     // center column, and selecting the Conversation row switches back.
     registerWorkspacePanel(ctx, { manager, sshApi })
 
-    // Replace the native directory-flow occupant in all three holes with our
-    // two-column Add-workspace dialog. `pickDirectory` restores the original
+    // Replace the native directory-flow occupant in the three Add-workspace
+    // holes with our two-column dialog. `pickDirectory` restores the original
     // native local picking for the local pane; the SSH and WSL panes drive our
     // own creation APIs and hand the managed local anchor to the owner.
+    //
+    // DSH 0.4.0 added a fourth hole, `workspace.dialogs.directoryFlow`, opened
+    // by "Add folder" in the Edit workspace dialog. That flow only picks one
+    // local directory to append to the workspace being edited; it must NOT open
+    // this Add-workspace dialog. The native directory-picker occupant already
+    // fills it, so we deliberately leave that hole alone.
     //
     // Each hole is awaited independently (the same shape the native adaptive
     // picker uses), so a later declaration or a collapse/redeclare of one
